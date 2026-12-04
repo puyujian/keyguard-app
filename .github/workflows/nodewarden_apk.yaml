@@ -64,8 +64,8 @@ jobs:
             --tests 'com.artemchep.keyguard.common.service.passkey.WebAuthnAdaptersTest' \
             --tests 'com.artemchep.keyguard.common.service.export.impl.JsonExportServiceImplTest' \
             --tests 'com.artemchep.keyguard.common.service.credentialexchange.CxfPasskeyPrfTest' \
-            --tests 'com.artemchep.keyguard.provider.bitwarden.crypto.CipherCryptoPasskeyTest' \
-            --tests 'com.artemchep.keyguard.provider.bitwarden.crypto.BitwardenPasskeyFieldCodecTest' \
+            --tests 'com.artemchep.keyguard.provider.bitwarden.codec.CipherCryptoPasskeyTest' \
+            --tests 'com.artemchep.keyguard.provider.bitwarden.codec.transport.BitwardenPasskeyFieldCodecTest' \
             --tests 'com.artemchep.keyguard.provider.bitwarden.entity.LoginFido2CredentialsEntityTest' \
             -Pkeyguard.nativeCargo.cargoOffline=true
           ./gradlew :util:webauthn:testAndroidHostTest \

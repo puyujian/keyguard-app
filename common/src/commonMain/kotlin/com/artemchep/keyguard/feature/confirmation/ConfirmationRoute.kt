@@ -2,6 +2,7 @@ package com.artemchep.keyguard.feature.confirmation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.artemchep.keyguard.feature.filepicker.FilePickerResult
 import com.artemchep.keyguard.feature.localization.TextHolder
 import com.artemchep.keyguard.feature.navigation.DialogRouteForResult
 import com.artemchep.keyguard.feature.navigation.NavigationIntent
@@ -27,6 +28,11 @@ class ConfirmationRoute(
          * error is a resource, or text formatted up front when the resource takes arguments.
          */
         val validate: ((Map<String, Any?>) -> Map<String, TextHolder>)? = null,
+        /**
+         * Keys of the items to hide, evaluated on every form change. A hidden item keeps
+         * its value for when it shows again, but is not validated or confirmed.
+         */
+        val hidden: ((Map<String, Any?>) -> Set<String>)? = null,
     ) {
         sealed interface Item<out T> {
             val key: String
@@ -57,6 +63,8 @@ class ConfirmationRoute(
                 val canBeEmpty: Boolean = true,
                 /** Keep this input only in the live form, never in restoration state or native snapshots. */
                 val ephemeral: Boolean = false,
+                /** `false` if the value may hold line breaks. */
+                val singleLine: Boolean = true,
             ) : Item<String> {
                 enum class Type {
                     Text,
@@ -73,6 +81,8 @@ class ConfirmationRoute(
                 override val key: String,
                 override val value: String = "",
                 override val enabled: Boolean = true,
+                /** A label above the options; `null` shows the options alone. */
+                val title: String? = null,
                 val items: List<Item>,
                 val docs: Map<String, Doc> = emptyMap(),
             ) : Item<String> {
@@ -94,6 +104,7 @@ class ConfirmationRoute(
                 override val value: File? = null,
                 override val enabled: Boolean = true,
                 val title: String,
+                val mimeTypes: List<String>,
             ) : Item<FileItem.File?> {
                 @LeParcelize
                 @Serializable
@@ -116,6 +127,12 @@ class ConfirmationRoute(
         )
     }
 }
+
+fun FilePickerResult.toConfirmationFile() = ConfirmationRoute.Args.Item.FileItem.File(
+    uri = uri.toString(),
+    name = name,
+    size = size,
+)
 
 fun RememberStateFlowScope.createConfirmationDialogIntent(
     confirmationRouteFactory: ConfirmationRouteFactory,

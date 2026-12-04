@@ -3,11 +3,10 @@ package com.artemchep.keyguard.provider.keyguard.applink
 import com.artemchep.keyguard.common.model.DAppLinkSyncCategory
 import com.artemchep.keyguard.common.util.int
 import com.artemchep.keyguard.data.Database
+import com.artemchep.keyguard.feature.p2psync.boolean
 import com.artemchep.keyguard.feature.p2psync.model.EntryKind
 import com.artemchep.keyguard.feature.p2psync.string
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.time.Instant
@@ -50,35 +49,34 @@ internal class UrlOverridesSyncCategory : AppSyncCategory {
         body: JsonObject,
         now: Instant,
         budget: AppSyncWriteBudget,
-    ): Boolean {
+    ): AppSyncWrite {
         val name = body.string(FIELD_NAME)
         val rule = body.ruleOrNull()
-        val enabled = (body[FIELD_ENABLED] as? JsonPrimitive)
-            ?.takeUnless { it.isString }
-            ?.booleanOrNull
-        if (name == null || rule == null || enabled == null) return false
+        val enabled = body.boolean(FIELD_ENABLED)
+        if (name == null || rule == null || enabled == null) return AppSyncWrite.REFUSED
         val (regex, command) = rule
         val dao = database.urlOverrideQueries
-        val exists = dao.getBySyncId(syncId = id).executeAsOneOrNull() != null
-        if (exists) {
-            dao.updateBySyncId(
-                name = name,
-                regex = regex,
-                command = command,
-                enabled = enabled.int.toLong(),
-                syncId = id,
-            )
-        } else {
-            dao.insert(
-                name = name,
-                regex = regex,
-                command = command,
-                createdAt = now,
-                enabled = enabled.int.toLong(),
-                syncId = id,
-            )
-        }
-        return true
+        return writeRow(
+            update = {
+                dao.updateBySyncId(
+                    name = name,
+                    regex = regex,
+                    command = command,
+                    enabled = enabled.int.toLong(),
+                    syncId = id,
+                ).value
+            },
+            insert = {
+                dao.insert(
+                    name = name,
+                    regex = regex,
+                    command = command,
+                    createdAt = now,
+                    enabled = enabled.int.toLong(),
+                    syncId = id,
+                )
+            },
+        )
     }
 
     override fun delete(database: Database, id: String, budget: AppSyncWriteBudget) {

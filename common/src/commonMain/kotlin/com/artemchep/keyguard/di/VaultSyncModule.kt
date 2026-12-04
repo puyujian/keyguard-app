@@ -8,6 +8,8 @@ import com.artemchep.keyguard.common.service.sshagent.SshAgentPublicKeySyncer
 import com.artemchep.keyguard.common.service.sshagent.bookmarks.SshBookmarksSource
 import com.artemchep.keyguard.common.service.sshagent.bookmarks.impl.SshBookmarksSourceImpl
 import com.artemchep.keyguard.common.service.sshagent.impl.SshAgentPublicKeySyncerImpl
+import com.artemchep.keyguard.common.service.urlblock.UrlBlockExposedSyncer
+import com.artemchep.keyguard.common.service.urlblock.impl.UrlBlockExposedSyncerImpl
 import com.artemchep.keyguard.common.usecase.GetSshAgentCiphers
 import com.artemchep.keyguard.common.usecase.SupervisorRead
 import com.artemchep.keyguard.common.usecase.SyncAll
@@ -80,6 +82,14 @@ internal class VaultSyncModule {
                 )
             } bind SshAgentPublicKeySyncer::class
 
+            scoped<UrlBlockExposedSyncerImpl> {
+                UrlBlockExposedSyncerImpl(
+                    urlBlockRepository = get(),
+                    urlBlockRepositoryExposed = get(),
+                    logRepository = get(),
+                )
+            } bind UrlBlockExposedSyncer::class
+
             scoped<SshBookmarksSourceImpl> {
                 SshBookmarksSourceImpl(
                     getCiphers = get(),
@@ -112,6 +122,7 @@ internal class VaultSyncModule {
                     syncByBitwardenToken = get(),
                     syncByKeePassToken = get(),
                     pendingUploadGarbageCollector = get(),
+                    offlineAttachmentReconciler = get(),
                 )
             } bind SyncByToken::class
 
@@ -150,6 +161,7 @@ internal class VaultSyncModule {
                     stagingSpoolFactory = get(),
                     webDavClientFactory = get(),
                     s3ClientFactory = get(),
+                    googleDriveClientFactory = get(),
                     watchdog = get(),
                 )
             }

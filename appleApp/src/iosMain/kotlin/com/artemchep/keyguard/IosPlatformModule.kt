@@ -34,7 +34,12 @@ import com.artemchep.keyguard.common.service.execute.ExecuteCommand
 import com.artemchep.keyguard.common.service.execute.impl.ExecuteCommandImpl
 import com.artemchep.keyguard.common.service.extract.PlatformLinkInfoExtractorRegistry
 import com.artemchep.keyguard.common.service.file.FileService
+import com.artemchep.keyguard.common.service.flavor.AppDistribution
 import com.artemchep.keyguard.common.service.flavor.FlavorConfig
+import com.artemchep.keyguard.common.service.googledrive.GoogleTokenSource
+import com.artemchep.keyguard.common.service.googledrive.appleGoogleTokenSource
+import com.artemchep.keyguard.common.service.gpgagent.GpgAgentStatusService
+import com.artemchep.keyguard.common.service.gpgagent.impl.GpgAgentStatusServiceImpl
 import com.artemchep.keyguard.common.service.http.KeyguardHttpUserAgent
 import com.artemchep.keyguard.common.service.keychain.KeychainRepository
 import com.artemchep.keyguard.common.service.keyvalue.KeyValueStoreFactory
@@ -61,7 +66,6 @@ import com.artemchep.keyguard.common.usecase.ClearData
 import com.artemchep.keyguard.common.usecase.DateFormatter
 import com.artemchep.keyguard.common.usecase.GetAppBuildDate
 import com.artemchep.keyguard.common.usecase.GetAppBuildRef
-import com.artemchep.keyguard.common.usecase.GetBarcodeImage
 import com.artemchep.keyguard.common.usecase.GetLocale
 import com.artemchep.keyguard.common.usecase.GetPurchased
 import com.artemchep.keyguard.common.usecase.NumberFormatter
@@ -102,6 +106,7 @@ import com.artemchep.keyguard.crypto.NativeGpgOpenPgpVerifier
 import com.artemchep.keyguard.dataexposed.DatabaseExposed
 import com.artemchep.keyguard.di.ApplePlatformServicesModule
 import com.artemchep.keyguard.di.NativeCryptoServicesModule
+import com.artemchep.keyguard.feature.barcodetype.GetBarcodeImage
 import com.artemchep.keyguard.platform.AppleBiometricKeychain
 import com.artemchep.keyguard.platform.LeContext
 import com.artemchep.keyguard.platform.AppleStorageDirectories
@@ -177,6 +182,10 @@ internal class IosPlatformModule {
             // Only direct distribution grants premium without a purchase.
             FlavorConfig(isFreeAsBeer = appleIsFreeDistribution())
         }
+        single {
+            // iOS apps install only through a store.
+            AppDistribution(isStore = true)
+        }
         single<LeContext> {
             LeContext()
         }
@@ -232,6 +241,7 @@ internal class IosPlatformModule {
         single<CleanUpAttachment> {
             CleanUpAttachmentIos
         }
+        single<GoogleTokenSource> { appleGoogleTokenSource() }
         single<CheckWebDavConnection> {
             CheckWebDavConnectionImpl(
                 clientFactory = get(),
@@ -337,6 +347,9 @@ internal class IosPlatformModule {
         }
         single<SshAgentStatusService> {
             SshAgentStatusServiceImpl()
+        }
+        single<GpgAgentStatusService> {
+            GpgAgentStatusServiceImpl()
         }
 
         single<GetAppBuildDate> {

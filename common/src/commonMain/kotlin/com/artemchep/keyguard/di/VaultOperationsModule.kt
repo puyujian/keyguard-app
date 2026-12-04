@@ -11,8 +11,8 @@ import com.artemchep.keyguard.common.service.filter.impl.AddCipherFilterImpl
 import com.artemchep.keyguard.common.service.filter.impl.GetCipherFiltersImpl
 import com.artemchep.keyguard.common.service.filter.impl.RemoveCipherFilterByIdImpl
 import com.artemchep.keyguard.common.service.filter.impl.RenameCipherFilterImpl
-import com.artemchep.keyguard.common.service.agenthistory.AgentHistoryRetentionWorker
-import com.artemchep.keyguard.common.service.agenthistory.impl.AgentHistoryRetentionWorkerImpl
+import com.artemchep.keyguard.common.service.history.HistoryRetentionWorker
+import com.artemchep.keyguard.common.service.history.impl.HistoryRetentionWorkerImpl
 import com.artemchep.keyguard.common.service.gpgkeyserver.GpgKeyserverRefreshWorker
 import com.artemchep.keyguard.common.service.gpgkeyserver.impl.GpgKeyserverRefreshWorkerImpl
 import com.artemchep.keyguard.common.service.keyvalue.VaultSettingsKeyValueStore
@@ -45,7 +45,6 @@ import com.artemchep.keyguard.common.usecase.CipherUnsecureUrlAutoFix
 import com.artemchep.keyguard.common.usecase.CopyCipherById
 import com.artemchep.keyguard.common.usecase.FavouriteCipherById
 import com.artemchep.keyguard.common.usecase.GetAccountHasError
-import com.artemchep.keyguard.common.usecase.GetAccountStatus
 import com.artemchep.keyguard.common.usecase.GetAccounts
 import com.artemchep.keyguard.common.usecase.GetAccountsHasError
 import com.artemchep.keyguard.common.usecase.GetCanAddAccount
@@ -66,10 +65,12 @@ import com.artemchep.keyguard.common.usecase.GetHibpApiToken
 import com.artemchep.keyguard.common.usecase.GetLocalNetworkAccessHint
 import com.artemchep.keyguard.common.usecase.GetMetas
 import com.artemchep.keyguard.common.usecase.GetNavItemsConfig
+import com.artemchep.keyguard.common.usecase.GetNetworkProxy
 import com.artemchep.keyguard.common.usecase.GetOrganizations
 import com.artemchep.keyguard.common.usecase.GetPrivilegedApps
 import com.artemchep.keyguard.common.usecase.GetProfiles
 import com.artemchep.keyguard.common.usecase.GetSends
+import com.artemchep.keyguard.common.usecase.GetSyncStatus
 import com.artemchep.keyguard.common.usecase.GetShouldRequestAppReview
 import com.artemchep.keyguard.common.usecase.GetTags
 import com.artemchep.keyguard.common.usecase.GetUrlBlocks
@@ -83,6 +84,7 @@ import com.artemchep.keyguard.common.usecase.PutAccountColorById
 import com.artemchep.keyguard.common.usecase.PutAccountMasterPasswordHintById
 import com.artemchep.keyguard.common.usecase.PutAccountNameById
 import com.artemchep.keyguard.common.usecase.PutHibpApiToken
+import com.artemchep.keyguard.common.usecase.PutNetworkProxy
 import com.artemchep.keyguard.common.usecase.PutProfileHidden
 import com.artemchep.keyguard.common.usecase.RePromptCipherById
 import com.artemchep.keyguard.common.usecase.RefreshGpgPublicKeys
@@ -109,7 +111,7 @@ import com.artemchep.keyguard.common.usecase.WindowCoroutineScope
 import com.artemchep.keyguard.common.usecase.impl.AddUrlBlockImpl
 import com.artemchep.keyguard.common.usecase.impl.AddUrlOverrideImpl
 import com.artemchep.keyguard.common.usecase.impl.CheckHibpApiTokenImpl
-import com.artemchep.keyguard.common.usecase.impl.GetAccountStatusImpl
+import com.artemchep.keyguard.common.usecase.impl.GetSyncStatusImpl
 import com.artemchep.keyguard.common.usecase.impl.GetCanAddAccountImpl
 import com.artemchep.keyguard.common.usecase.impl.GetDefaultDeviceLabelImpl
 import com.artemchep.keyguard.common.usecase.impl.GetEnvSendUrlImpl
@@ -117,10 +119,12 @@ import com.artemchep.keyguard.common.usecase.impl.GetGpgKeyserverStateImpl
 import com.artemchep.keyguard.common.usecase.impl.GetHibpApiTokenImpl
 import com.artemchep.keyguard.common.usecase.impl.GetLocalNetworkAccessHintImpl
 import com.artemchep.keyguard.common.usecase.impl.GetNavItemsConfigImpl
+import com.artemchep.keyguard.common.usecase.impl.GetNetworkProxyImpl
 import com.artemchep.keyguard.common.usecase.impl.GetShouldRequestAppReviewImpl
 import com.artemchep.keyguard.common.usecase.impl.GetVaultSearchIndexImpl
 import com.artemchep.keyguard.common.usecase.impl.GetVaultSearchQualifierCatalogImpl
 import com.artemchep.keyguard.common.usecase.impl.PutHibpApiTokenImpl
+import com.artemchep.keyguard.common.usecase.impl.PutNetworkProxyImpl
 import com.artemchep.keyguard.common.usecase.impl.VerifyGpgPublicKeyImpl
 import com.artemchep.keyguard.common.usecase.impl.WindowCoroutineScopeImpl
 import com.artemchep.keyguard.feature.home.vault.search.engine.Bm25SearchScorer
@@ -282,6 +286,10 @@ internal class VaultOperationsModule {
 
             scoped<PutHibpApiTokenImpl>() bind PutHibpApiToken::class
 
+            scoped<GetNetworkProxyImpl>() bind GetNetworkProxy::class
+
+            scoped<PutNetworkProxyImpl>() bind PutNetworkProxy::class
+
             scoped<CheckHibpApiTokenImpl>() bind CheckHibpApiToken::class
 
             scoped<GetCanAddAccountImpl>() bind GetCanAddAccount::class
@@ -327,7 +335,7 @@ internal class VaultOperationsModule {
                 )
             } bind GetAccounts::class
 
-            scoped<GetAccountStatusImpl>() bind GetAccountStatus::class
+            scoped<GetSyncStatusImpl>() bind GetSyncStatus::class
 
             scoped<GetLocalNetworkAccessHint> {
                 GetLocalNetworkAccessHintImpl(
@@ -366,13 +374,16 @@ internal class VaultOperationsModule {
                 )
             } bind GpgKeyserverRefreshWorker::class
 
-            scoped<AgentHistoryRetentionWorkerImpl> {
-                AgentHistoryRetentionWorkerImpl(
+            scoped<HistoryRetentionWorkerImpl> {
+                HistoryRetentionWorkerImpl(
                     getAgentHistoryRetention = get(),
                     removeAgentHistoryOlderThan = get(),
+                    getGeneratorHistoryRetention = get(),
+                    removeGeneratorHistoryOlderThan = get(),
+                    removeCipherUsageHistoryOlderThan = get(),
                     logRepository = get(),
                 )
-            } bind AgentHistoryRetentionWorker::class
+            } bind HistoryRetentionWorker::class
 
             scoped<VerifyGpgPublicKeyImpl>() bind VerifyGpgPublicKey::class
             scoped<GetGpgKeyserverStateImpl>() bind GetGpgKeyserverState::class
@@ -547,6 +558,7 @@ internal class VaultOperationsModule {
                     base64Service = get(),
                     webDavClientFactory = get(),
                     s3ClientFactory = get(),
+                    googleDriveClientFactory = get(),
                     stagingSpoolFactory = get(),
                     db = get(),
                 )

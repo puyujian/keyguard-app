@@ -48,4 +48,10 @@ enum class DAppLinkSyncCategory(
 
     /** The URL overrides, except the built-in one, which each device keeps for itself. */
     URL_OVERRIDES(key = "urlOverrides"),
+
+    /** The blocked URIs of autofill. */
+    URL_BLOCKS(key = "urlBlocks"),
+
+    /** The privileged apps the user added; the ones that come with the app never sync. */
+    PRIVILEGED_APPS(key = "privilegedApps"),
 }

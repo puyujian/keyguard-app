@@ -6,6 +6,9 @@ import com.artemchep.keyguard.common.model.MasterKdfVersion
 import com.artemchep.keyguard.common.model.MasterKey
 import com.artemchep.keyguard.common.service.androidipc.AndroidIpcRegistrationService
 import com.artemchep.keyguard.common.service.androidipc.AndroidIpcRegistrationServiceNone
+import com.artemchep.keyguard.common.service.browser.BrowserExtensionService
+import com.artemchep.keyguard.common.service.browser.BrowserExtensionStreams
+import com.artemchep.keyguard.common.service.browser.UnsupportedBrowserExtension
 import com.artemchep.keyguard.common.service.database.DatabaseDispatcher
 import com.artemchep.keyguard.common.service.directorywatcher.FileWatcherService
 import com.artemchep.keyguard.common.service.cli.CliRuntimeHost
@@ -74,7 +77,7 @@ class IosKoinGraphTest {
     fun `attachment export resolves inside the native vault scope`() = runTest {
         withTestAppleStorage { directories ->
             directories.withKoin { koin ->
-                val key = MasterKey(MasterKdfVersion.LATEST, ByteArray(32))
+                val key = MasterKey(MasterKdfVersion.V1, ByteArray(32))
                 koin.withVaultSession(key) { session ->
                     assertNotNull(session.resolve { get<PrepareAttachmentContent>() })
                     assertNotNull(session.resolve { get<RequestEmailTfa>() })
@@ -103,7 +106,7 @@ class IosKoinGraphTest {
         val application = createIosKoinApplication()
         try {
             val factory = application.koin.get<VaultSessionFactory>()
-            val key = MasterKey(MasterKdfVersion.LATEST, byteArrayOf(1))
+            val key = MasterKey(MasterKdfVersion.V1, byteArrayOf(1))
             val first = factory.create(key)
             val second = factory.create(key)
             val rootWindow = application.koin.get<WindowCoroutineScope>()
@@ -143,7 +146,7 @@ class IosKoinGraphTest {
     fun `Linked devices and P2P sync services resolve in a vault scope`() = runTest {
         withTestAppleStorage { directories ->
             directories.withKoin { koin ->
-                val masterKey = MasterKey(MasterKdfVersion.LATEST, byteArrayOf(1))
+                val masterKey = MasterKey(MasterKdfVersion.V1, byteArrayOf(1))
                 koin.withVaultSession(masterKey) { session ->
                     assertNotNull(session.resolve { get<KeyguardSessionRegistry>() })
                     assertNotNull(session.resolve { get<KeyguardSyncExchange>() })
@@ -198,6 +201,10 @@ class IosKoinGraphTest {
                 assertSame(koin.get<CliService>(), host.cli)
                 assertSame(koin.get<EnvironmentMounts>(), host.mounts)
                 assertSame(koin.get<EnvironmentMcp>(), host.mcp)
+                // Only the desktop app serves browser extensions.
+                assertSame(UnsupportedBrowserExtension, host.browser)
+                assertSame(UnsupportedBrowserExtension, koin.get<BrowserExtensionService>())
+                assertSame(UnsupportedBrowserExtension, koin.get<BrowserExtensionStreams>())
                 // The icon loader reads the icon settings from the store.
                 assertNotNull(koin.get<GetIconImage>())
             }

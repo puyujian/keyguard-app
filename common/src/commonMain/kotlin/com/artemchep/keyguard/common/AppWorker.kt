@@ -4,16 +4,19 @@ import com.artemchep.keyguard.common.io.attempt
 import com.artemchep.keyguard.common.io.bind
 import com.artemchep.keyguard.common.io.launchIn
 import com.artemchep.keyguard.common.model.MasterSession
-import com.artemchep.keyguard.common.service.agenthistory.AgentHistoryRetentionWorker
+import com.artemchep.keyguard.common.service.attachment.offline.OfflineAttachmentReconciler
+import com.artemchep.keyguard.common.service.history.HistoryRetentionWorker
 import com.artemchep.keyguard.common.service.exposedaccount.ExposedAccountSyncer
 import com.artemchep.keyguard.common.service.gpgagent.GpgPublicKeySyncer
 import com.artemchep.keyguard.common.service.gpgkeyserver.GpgKeyserverRefreshWorker
 import com.artemchep.keyguard.common.service.licensekey.impl.LicenseSyncer
 import com.artemchep.keyguard.common.service.pendinghistory.PendingUsageHistoryFlushRunner
+import com.artemchep.keyguard.common.service.release.AppUpdateWorker
 import com.artemchep.keyguard.common.service.session.AppWorkerSessionAccess
 import com.artemchep.keyguard.common.service.session.AppWorkerSessionDependencies
 import com.artemchep.keyguard.common.service.session.PendingUsageHistorySessionAccess
 import com.artemchep.keyguard.common.service.sshagent.SshAgentPublicKeySyncer
+import com.artemchep.keyguard.common.service.urlblock.UrlBlockExposedSyncer
 import com.artemchep.keyguard.common.usecase.GetVaultSession
 import com.artemchep.keyguard.common.usecase.UpdateVersionLog
 import com.artemchep.keyguard.platform.CurrentPlatform
@@ -40,6 +43,7 @@ class AppWorkerIm(
     private val pendingUsageHistorySessionAccess: PendingUsageHistorySessionAccess,
     private val updateVersionLog: UpdateVersionLog,
     private val temporaryArtifactMaintenance: TemporaryArtifactMaintenance,
+    private val appUpdateWorker: AppUpdateWorker,
     private val pendingUsageHistoryEnabled: Boolean,
 ) : AppWorker {
     companion object {
@@ -57,11 +61,13 @@ class AppWorkerIm(
                 launchWhenAvailable(this, { it.notificationsWorker }, NotificationsWorker::launch)
                 launchWhenAvailable(this, { it.exposedAccountSyncer }, ExposedAccountSyncer::launch)
                 launchWhenAvailable(this, { it.sshAgentPublicKeySyncer }, SshAgentPublicKeySyncer::launch)
+                launchWhenAvailable(this, { it.urlBlockExposedSyncer }, UrlBlockExposedSyncer::launch)
                 launchWhenAvailable(this, { it.gpgPublicKeySyncer }, GpgPublicKeySyncer::launch)
                 launchWhenAvailable(this, { it.gpgKeyserverRefreshWorker }, GpgKeyserverRefreshWorker::launch)
-                launchWhenAvailable(this, { it.agentHistoryRetentionWorker }, AgentHistoryRetentionWorker::launch)
+                launchWhenAvailable(this, { it.historyRetentionWorker }, HistoryRetentionWorker::launch)
                 launchWhenAvailable(this, { it.licenseSyncer }, LicenseSyncer::launch)
                 launchWhenAvailable(this, { it.appLinkWorker }, AppLinkWorker::launch)
+                launchWhenAvailable(this, { it.offlineAttachmentReconciler }, OfflineAttachmentReconciler::launch)
 
                 launchPendingUsageHistoryFlushWhenAvailable(
                     scope = this,
@@ -69,6 +75,13 @@ class AppWorkerIm(
                     sessionAccess = pendingUsageHistorySessionAccess,
                     enabled = pendingUsageHistoryEnabled,
                 )
+            }
+            .launchIn(this)
+        // The app checks for new releases even
+        // while the vault is locked.
+        flow
+            .onState(LeLifecycleState.STARTED) {
+                appUpdateWorker.launch(this)
             }
             .launchIn(this)
         // The app should keep a log of last installed versions,

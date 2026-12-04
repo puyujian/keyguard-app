@@ -11,12 +11,12 @@ thread_local! {
     static ZEROIZED_SECRET_OUTPUT_DROPS: Cell<usize> = const { Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 pub(crate) fn reset_zeroized_secret_request_drops() {
     ZEROIZED_SECRET_REQUEST_DROPS.with(|drops| drops.set(0));
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 pub(crate) fn zeroized_secret_request_drops() -> usize {
     ZEROIZED_SECRET_REQUEST_DROPS.with(Cell::get)
 }
@@ -26,12 +26,12 @@ fn record_zeroized_secret_request_drop() {
     ZEROIZED_SECRET_REQUEST_DROPS.with(|drops| drops.set(drops.get() + 1));
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 pub(crate) fn reset_zeroized_secret_output_drops() {
     ZEROIZED_SECRET_OUTPUT_DROPS.with(|drops| drops.set(0));
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 pub(crate) fn zeroized_secret_output_drops() -> usize {
     ZEROIZED_SECRET_OUTPUT_DROPS.with(Cell::get)
 }
@@ -61,6 +61,7 @@ macro_rules! erase_on_drop {
 erase_on_drop! {
     record_zeroized_secret_request_drop;
     Pkcs12Request { data, password_utf8, output_password_utf8 },
+    PemInspectRequest { data },
     HybridHandshakeRequest { psk },
     HybridTrafficRequest { key, data },
     CtapPrfSaltsOpenRequest { private_key, salt_enc, salt_auth },
@@ -101,10 +102,17 @@ erase_on_drop! {
     NoiseTransportWriteRequest { payload },
     X25519AgreeRequest { private_key },
     MlKemDecapsulateRequest { private_key },
+    XChaCha20Poly1305Request { key, nonce, associated_data, data },
+    BitwardenEncStringOpenRequest { key },
+    BitwardenEncStringSealRequest { key, plaintext },
+    BitwardenDataEnvelopeOpenRequest { content_encryption_key },
+    BitwardenDataEnvelopeSealRequest { cbor },
+    BitwardenKeyInspectRequest { key },
+    BitwardenAccountStateVerifyRequest { user_key },
     OpenPgpVerifyRequest { content },
     OpenPgpPublicKeyParseRequest { key_data },
     OpenPgpMetadataResolveRequest { private_key_data },
-    OpenPgpKeyImportRequest { key_data, passphrase_utf8 },
+    OpenPgpKeyImportRequest { key_data, passphrases_utf8 },
     OpenPgpSignRequest { content, private_key },
     OpenPgpDetachedSignStreamOpenRequest { private_key },
     OpenPgpClearSignStreamOpenRequest { private_key },
@@ -133,6 +141,9 @@ erase_on_drop! {
     MlKemKeyGenerateResult { private_key },
     MlKemEncapsulateResult { shared_secret },
     MlKemDecapsulateResult { shared_secret },
+    BitwardenEncStringOpenResult { plaintext },
+    BitwardenDataEnvelopeOpenResult { cbor },
+    BitwardenDataEnvelopeSealResult { content_encryption_key },
     SshKeyDescription { private_key_pem },
     OpenPgpKeyMaterial { private_key_armored },
     OpenPgpCertificateMaterialReconcileV2Success { local_secret_material, transferable_secret_key },

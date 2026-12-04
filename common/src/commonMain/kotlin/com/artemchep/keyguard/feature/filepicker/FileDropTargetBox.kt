@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +26,8 @@ import com.artemchep.keyguard.common.usecase.ShowMessage
 import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.res.file_drop_single_file_only
 import com.artemchep.keyguard.ui.DisabledEmphasisAlpha
+import com.artemchep.keyguard.ui.OverlayScope
+import com.artemchep.keyguard.ui.theme.Dimens
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 
@@ -42,36 +47,39 @@ internal expect fun Modifier.platformFileDropTarget(
 
 /**
  * Accepts a single dropped file; a drop of several files is
- * rejected with a message.
+ * rejected with a message. A `null` [onFileDrop] disables it.
  */
 @Composable
 internal fun Modifier.fileDropTarget(
-    enabled: Boolean,
     onDragActiveChange: (Boolean) -> Unit,
-    onFileDrop: (FilePickerResult) -> Unit,
+    onFileDrop: ((FilePickerResult) -> Unit)?,
 ): Modifier = platformFileDropTarget(
-    enabled = enabled,
+    enabled = onFileDrop != null,
     multiple = false,
     onDragActiveChange = onDragActiveChange,
     onTooManyFiles = rememberTooManyFilesHandler(),
     onFilesDrop = { files ->
-        onFileDrop(files.single())
+        onFileDrop?.invoke(files.single())
     },
 )
 
+/**
+ * Accepts dropped files. A `null` [onFilesDrop] disables it.
+ */
 @Composable
 internal fun Modifier.filesDropTarget(
-    enabled: Boolean,
     onDragActiveChange: (Boolean) -> Unit,
-    onFilesDrop: (List<FilePickerResult>) -> Unit,
+    onFilesDrop: ((List<FilePickerResult>) -> Unit)?,
 ): Modifier = platformFileDropTarget(
-    enabled = enabled,
+    enabled = onFilesDrop != null,
     multiple = true,
     onDragActiveChange = onDragActiveChange,
     onTooManyFiles = {
         // Do nothing
     },
-    onFilesDrop = onFilesDrop,
+    onFilesDrop = { files ->
+        onFilesDrop?.invoke(files)
+    },
 )
 
 @Composable
@@ -89,20 +97,22 @@ private fun rememberTooManyFilesHandler(): () -> Unit {
     }
 }
 
-@Composable
-internal expect fun Modifier.fileDragMonitor(
-    enabled: Boolean,
-    onDragActiveChange: (Boolean) -> Unit,
-): Modifier
+private val DefaultFileDropTextPadding = PaddingValues(24.dp)
 
+/**
+ * Accepts a single dropped file onto [content], showing [text] over it,
+ * inset by [overlayPadding], while a file hovers it. A `null`
+ * [onFileDrop] disables it.
+ */
 @Composable
 internal fun FileDropTargetBox(
+    text: String,
+    onFileDrop: ((FilePickerResult) -> Unit)?,
     modifier: Modifier = Modifier,
-    enabled: Boolean,
+    overlayPadding: PaddingValues = PaddingValues(0.dp),
+    textPadding: PaddingValues = DefaultFileDropTextPadding,
     propagateMinConstraints: Boolean = false,
-    onFileDrop: (FilePickerResult) -> Unit,
     content: @Composable BoxScope.() -> Unit = {},
-    overlay: @Composable BoxScope.() -> Unit,
 ) {
     var dragActive by remember {
         mutableStateOf(false)
@@ -110,19 +120,60 @@ internal fun FileDropTargetBox(
     Box(
         modifier = modifier
             .fileDropTarget(
-                enabled = enabled,
                 onDragActiveChange = { isActive ->
                     dragActive = isActive
                 },
                 onFileDrop = onFileDrop,
             ),
         propagateMinConstraints = propagateMinConstraints,
-        content = {
-            content()
-            if (enabled && dragActive) {
-                overlay()
-            }
-        },
+    ) {
+        content()
+        if (onFileDrop != null && dragActive) {
+            FileDropOverlay(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(overlayPadding),
+                text = text,
+                textPadding = textPadding,
+            )
+        }
+    }
+}
+
+/**
+ * Accepts a single dropped file over the scaffold's content, below the
+ * toolbar, showing [text] while a file hovers it. A `null` [onFileDrop]
+ * disables it.
+ */
+@Composable
+internal fun OverlayScope.ContentFileDropTarget(
+    text: String,
+    onFileDrop: ((FilePickerResult) -> Unit)?,
+) {
+    FileDropTargetBox(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(contentPadding.value),
+        text = text,
+        onFileDrop = onFileDrop,
+        overlayPadding = PaddingValues(horizontal = Dimens.contentPadding),
+    )
+}
+
+/**
+ * A list item that shows where a dropped file lands, while a file
+ * hovers a screen-wide drop target.
+ */
+@Composable
+internal fun FileDropPlaceholder(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    FileDropOverlay(
+        modifier = modifier
+            .padding(horizontal = Dimens.buttonHorizontalPadding)
+            .fillMaxWidth(),
+        text = text,
     )
 }
 
@@ -157,6 +208,7 @@ internal fun FileDropOverlay(
 internal fun FileDropOverlay(
     text: String,
     modifier: Modifier = Modifier,
+    textPadding: PaddingValues = DefaultFileDropTextPadding,
 ) {
     FileDropOverlay(
         modifier = modifier,
@@ -164,7 +216,7 @@ internal fun FileDropOverlay(
         Text(
             modifier = Modifier
                 .widthIn(max = 280.dp)
-                .padding(24.dp),
+                .padding(textPadding),
             text = text,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             style = MaterialTheme.typography.labelMedium,

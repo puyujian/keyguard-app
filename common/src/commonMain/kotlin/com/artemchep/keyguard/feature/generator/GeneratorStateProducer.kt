@@ -23,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.unit.dp
 import arrow.core.Either
 import arrow.core.compose
@@ -46,6 +45,7 @@ import com.artemchep.keyguard.common.model.DGeneratorWordlist
 import com.artemchep.keyguard.common.model.DSecret
 import com.artemchep.keyguard.common.model.GeneratedGpgKey
 import com.artemchep.keyguard.common.model.GetPasswordResult
+import com.artemchep.keyguard.common.model.GlobalShortcutKey
 import com.artemchep.keyguard.common.model.GpgKeyConfig
 import com.artemchep.keyguard.common.model.GpgKeyVersion
 import com.artemchep.keyguard.common.service.crypto.gpgKeyIdFromFingerprintOrNull
@@ -173,22 +173,27 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
 import org.koin.compose.currentKoinScope
+import com.artemchep.keyguard.ui.theme.toColor
 
 private const val TIP_VISIBLE = true
 
-private const val PASSWORD_LENGTH_DEFAULT = 16L
-private const val PASSWORD_LENGTH_MIN = 4
-private const val PASSWORD_LENGTH_MAX = 128
-private const val PASSWORD_INCLUDE_UPPERCASE_CHARS_DEFAULT = true
-private const val PASSWORD_INCLUDE_UPPERCASE_CHARS_MIN_DEFAULT = 1L
-private const val PASSWORD_INCLUDE_LOWERCASE_CHARS_DEFAULT = true
-private const val PASSWORD_INCLUDE_LOWERCASE_CHARS_MIN_DEFAULT = 1L
-private const val PASSWORD_INCLUDE_NUMBERS_DEFAULT = true
-private const val PASSWORD_INCLUDE_NUMBERS_MIN_DEFAULT = 1L
-private const val PASSWORD_INCLUDE_SYMBOLS_DEFAULT = true
-private const val PASSWORD_INCLUDE_SYMBOLS_MIN_DEFAULT = 1L
-private const val PASSWORD_EXCLUDE_SIMILAR_CHARS = true
-private const val PASSWORD_EXCLUDE_AMBIGUOUS_CHARS = true
+private const val PASSWORD_LENGTH_DEFAULT = GeneratorPersistedKeys.Password.LENGTH_DEFAULT
+private const val PASSWORD_LENGTH_MIN = GeneratorPersistedKeys.Password.LENGTH_MIN
+private const val PASSWORD_LENGTH_MAX = GeneratorPersistedKeys.Password.LENGTH_MAX
+private const val PASSWORD_INCLUDE_UPPERCASE_CHARS_DEFAULT =
+    GeneratorPersistedKeys.Password.INCLUDE_UPPERCASE_CHARS_DEFAULT
+private const val PASSWORD_INCLUDE_UPPERCASE_CHARS_MIN_DEFAULT =
+    GeneratorPersistedKeys.Password.INCLUDE_UPPERCASE_CHARS_MIN_DEFAULT
+private const val PASSWORD_INCLUDE_LOWERCASE_CHARS_DEFAULT =
+    GeneratorPersistedKeys.Password.INCLUDE_LOWERCASE_CHARS_DEFAULT
+private const val PASSWORD_INCLUDE_LOWERCASE_CHARS_MIN_DEFAULT =
+    GeneratorPersistedKeys.Password.INCLUDE_LOWERCASE_CHARS_MIN_DEFAULT
+private const val PASSWORD_INCLUDE_NUMBERS_DEFAULT = GeneratorPersistedKeys.Password.INCLUDE_NUMBERS_DEFAULT
+private const val PASSWORD_INCLUDE_NUMBERS_MIN_DEFAULT = GeneratorPersistedKeys.Password.INCLUDE_NUMBERS_MIN_DEFAULT
+private const val PASSWORD_INCLUDE_SYMBOLS_DEFAULT = GeneratorPersistedKeys.Password.INCLUDE_SYMBOLS_DEFAULT
+private const val PASSWORD_INCLUDE_SYMBOLS_MIN_DEFAULT = GeneratorPersistedKeys.Password.INCLUDE_SYMBOLS_MIN_DEFAULT
+private const val PASSWORD_EXCLUDE_SIMILAR_CHARS = GeneratorPersistedKeys.Password.EXCLUDE_SIMILAR_CHARS_DEFAULT
+private const val PASSWORD_EXCLUDE_AMBIGUOUS_CHARS = GeneratorPersistedKeys.Password.EXCLUDE_AMBIGUOUS_CHARS_DEFAULT
 
 private const val PASSPHRASE_LENGTH_DEFAULT = 5L
 private const val PASSPHRASE_LENGTH_MIN = 1
@@ -265,7 +270,7 @@ fun produceGeneratorState(
 
 const val GENERATOR_KEY_ARG_URIS = "args:context"
 
-private const val PREFIX_PASSWORD = "password"
+private const val PREFIX_PASSWORD = GeneratorPersistedKeys.Password.PREFIX
 private const val PREFIX_PASSPHRASE = "passphrase"
 private const val PREFIX_USERNAME = "username"
 private const val PREFIX_EMAIL_CATCH_ALL = "email_catch_all"
@@ -485,9 +490,10 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
 
     val storage = kotlin.run {
         val disk = loadDiskHandle(
-            key = key?.let { "$it:" }.orEmpty()
-                    + args.storageKey?.let { "$it:" }.orEmpty()
-                    + "generator",
+            key = GeneratorPersistedKeys.storage(
+                key = key,
+                storageKey = args.storageKey,
+            ),
             global = true,
         )
         PersistedStorage.InDisk(disk)
@@ -589,7 +595,7 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
                                 wordlist.accentColor.dark
                             } else {
                                 wordlist.accentColor.light
-                            }
+                            }.toColor()
                             Box(
                                 modifier = Modifier
                                     .size(24.dp)
@@ -635,47 +641,47 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
 
     // password
     val passwordLengthSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.length",
+        key = GeneratorPersistedKeys.Password.LENGTH,
         storage = storage,
     ) { PASSWORD_LENGTH_DEFAULT }
     val passwordIncludeUppercaseCharactersSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.include_uppercase_chars",
+        key = GeneratorPersistedKeys.Password.INCLUDE_UPPERCASE_CHARS,
         storage = storage,
     ) { PASSWORD_INCLUDE_UPPERCASE_CHARS_DEFAULT }
     val passwordIncludeUppercaseCharactersMinSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.include_uppercase_chars.min",
+        key = GeneratorPersistedKeys.Password.INCLUDE_UPPERCASE_CHARS_MIN,
         storage = storage,
     ) { PASSWORD_INCLUDE_UPPERCASE_CHARS_MIN_DEFAULT }
     val passwordIncludeLowercaseCharactersSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.include_lowercase_chars",
+        key = GeneratorPersistedKeys.Password.INCLUDE_LOWERCASE_CHARS,
         storage = storage,
     ) { PASSWORD_INCLUDE_LOWERCASE_CHARS_DEFAULT }
     val passwordIncludeLowercaseCharactersMinSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.include_lowercase_chars.min",
+        key = GeneratorPersistedKeys.Password.INCLUDE_LOWERCASE_CHARS_MIN,
         storage = storage,
     ) { PASSWORD_INCLUDE_LOWERCASE_CHARS_MIN_DEFAULT }
     val passwordIncludeNumbersSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.include_numbers",
+        key = GeneratorPersistedKeys.Password.INCLUDE_NUMBERS,
         storage = storage,
     ) { PASSWORD_INCLUDE_NUMBERS_DEFAULT }
     val passwordIncludeNumbersMinSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.include_numbers.min",
+        key = GeneratorPersistedKeys.Password.INCLUDE_NUMBERS_MIN,
         storage = storage,
     ) { PASSWORD_INCLUDE_NUMBERS_MIN_DEFAULT }
     val passwordIncludeSymbolsSink = mutablePersistedFlow(
-        "$PREFIX_PASSWORD.include_symbols",
+        GeneratorPersistedKeys.Password.INCLUDE_SYMBOLS,
         storage = storage,
     ) { PASSWORD_INCLUDE_SYMBOLS_DEFAULT }
     val passwordIncludeSymbolsMinSink = mutablePersistedFlow(
-        key = "$PREFIX_PASSWORD.include_symbols.min",
+        key = GeneratorPersistedKeys.Password.INCLUDE_SYMBOLS_MIN,
         storage = storage,
     ) { PASSWORD_INCLUDE_SYMBOLS_MIN_DEFAULT }
     val passwordExcludeSimilarCharactersSink = mutablePersistedFlow(
-        "$PREFIX_PASSWORD.exclude_similar_chars",
+        GeneratorPersistedKeys.Password.EXCLUDE_SIMILAR_CHARS,
         storage = storage,
     ) { PASSWORD_EXCLUDE_SIMILAR_CHARS }
     val passwordExcludeAmbiguousCharactersSink = mutablePersistedFlow(
-        "$PREFIX_PASSWORD.exclude_ambiguous_chars",
+        GeneratorPersistedKeys.Password.EXCLUDE_AMBIGUOUS_CHARS,
         storage = storage,
     ) { PASSWORD_EXCLUDE_AMBIGUOUS_CHARS }
     // passphrase
@@ -2536,7 +2542,7 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
     interceptKeyEvents(
         // Ctrl+C: Copy the current value
         KeyShortcut(
-            key = Key.C,
+            key = GlobalShortcutKey.C,
             isCtrlPressed = true,
         ) to passwordTextFlow
             .map { passwordEvent ->
@@ -2565,7 +2571,7 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
             },
         // Ctrl+R: Re-generate the value
         KeyShortcut(
-            key = Key.R,
+            key = GlobalShortcutKey.R,
             isCtrlPressed = true,
         ) to flowOf(refreshValue::invoke),
     )
@@ -2603,7 +2609,7 @@ private fun RememberStateFlowScope.flowOfGeneratorType(
                     emailRelay.accentColor.dark
                 } else {
                     emailRelay.accentColor.light
-                }
+                }.toColor()
                 Box(
                     modifier = Modifier
                         .size(24.dp)

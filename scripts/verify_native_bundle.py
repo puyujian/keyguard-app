@@ -71,9 +71,14 @@ MODULES = {
                         ("abi_version", "create", "execute", "close")),
     "zxcvbn": NativeModule("zxcvbn", "com_artemchep_keyguard_util_zxcvbn_NativeZxcvbnJni",
                           ("abiVersion", "estimate"), ("abi_version", "estimate")),
+    "launch_at_login": NativeModule("launch_at_login", "com_artemchep_keyguard_util_launchatlogin_NativeLaunchAtLoginJni",
+                                   ("abiVersion", "execute", "lastError"),
+                                   ("abi_version", "execute", "last_error")),
+    "network_cost": NativeModule("network_cost", "com_artemchep_keyguard_util_networkcost_NativeNetworkCostJni",
+                                ("abiVersion", "open", "waitChange", "close"), ()),
     "instance": NativeModule("instance", "com_artemchep_keyguard_util_instance_NativeInstanceJni",
-                            ("abiVersion", "acquireOrActivate", "acquire", "waitEvent", "stop", "close", "lastError"),
-                            ("abi_version", "acquire_or_activate", "acquire", "wait_event", "stop", "close", "last_error",
+                            ("abiVersion", "acquireOrActivate", "acquire", "acquireOwnership", "waitEvent", "stop", "close", "lastError"),
+                            ("abi_version", "acquire_or_activate", "acquire", "acquire_ownership", "wait_event", "stop", "close", "last_error",
                              "clear_error")),
     "fido2": NativeModule("fido2", "com_artemchep_keyguard_util_fido2_NativeFido2Jni",
                          ("abiVersion", "create", "execute", "cancel", "close"),
@@ -103,9 +108,12 @@ MODULES = {
         "peer_next_event", "peer_close",
     )),
 }
-DESKTOP_MODULES = ("crypto", "io", "age", "zxcvbn", "webrtc", "instance", "yubikey", "fido2", "agent_ipc")
+DESKTOP_MODULES = ("crypto", "io", "age", "zxcvbn", "webrtc", "instance", "launch_at_login", "network_cost", "yubikey", "fido2", "agent_ipc")
 # The passkey provider exists only on Windows; other desktop packages do not bundle it.
 WINDOWS_DESKTOP_MODULES = DESKTOP_MODULES + ("windows_passkeys",)
+# The executables that desktop packages bundle next to the libraries, without
+# the `.exe` of Windows.
+DESKTOP_HELPERS = ("keyguard-ssh-agent", "keyguard-gpg-agent", "keyguard-cli-agent", "keyguard", "keyguard-browser-host")
 ANDROID_MODULES = ("crypto", "io", "age", "zxcvbn", "webrtc")
 # Wear does not ship WebRTC, so Wear packages must not bundle WebRTC.
 WEAR_MODULES = ("crypto", "io", "age", "zxcvbn")
@@ -119,6 +127,14 @@ BRIDGE_EXPORTS = frozenset((
     "keychainGetPassword", "keychainDeletePassword", "keychainContainsPassword",
     "postNotification", "registerNativeGlobalHotKey", "unregisterNativeGlobalHotKey", "freePointer",
 ))
+PLATFORM_BRIDGE_EXPORTS = {
+    "linux": {"disableLinuxProcessDumps"},
+    "windows": {
+        "excludeWindowsHeapFromErrorReports",
+        "windowsErrorReportsExcludeHeap",
+        "Java_com_artemchep_desktop_WindowsPackageIdentityJni_familyName",
+    },
+}
 
 
 def require_architecture(path: Path, data: bytes, target_platform: str, arch: str) -> None:
@@ -186,11 +202,15 @@ def inspect_desktop(root: Path, target_platform: str, arch: str) -> None:
         inspect_windows_runtime(root, arch)
         if (root / "AppxManifest.xml").is_file():
             inspect_msix_passkey_provider(root)
+            inspect_msix_browser_host_alias(root)
+            inspect_msix_cli_alias(root)
+            inspect_msix_startup(root)
     resources = find_resources(root, target_platform)
     suffix = LIBRARY_SUFFIX[target_platform]
     modules = WINDOWS_DESKTOP_MODULES if target_platform == "windows" else DESKTOP_MODULES
     libraries = [(library_filename(name, target_platform), MODULES[name].exports("jni"), MODULES[name].jni_prefix) for name in modules]
-    libraries.append(("keyguard-lib.dll" if target_platform == "windows" else "keyguard-lib", BRIDGE_EXPORTS, None))
+    bridge_exports = BRIDGE_EXPORTS | PLATFORM_BRIDGE_EXPORTS.get(target_platform, set())
+    libraries.append(("keyguard-lib.dll" if target_platform == "windows" else "keyguard-lib", bridge_exports, None))
     for name, exports, prefix in libraries:
         path = resources / name
         if not path.is_file():
@@ -202,7 +222,7 @@ def inspect_desktop(root: Path, target_platform: str, arch: str) -> None:
         # other libraries previously had no package hardening gate.
         hardening = binary.inspect_hardening(path) if name == library_filename("crypto", target_platform) else "exports and architecture"
         print(f"OK {path} ({hardening})")
-    for name in ("keyguard-ssh-agent", "keyguard-gpg-agent", "keyguard-cli-agent", "keyguard"):
+    for name in DESKTOP_HELPERS:
         path = resources / (name + (".exe" if target_platform == "windows" else ""))
         if not path.is_file():
             raise InspectionError(f"{root}: missing bundled helper {path.name}")
@@ -210,6 +230,28 @@ def inspect_desktop(root: Path, target_platform: str, arch: str) -> None:
         if target_platform != "windows" and not os.access(path, os.X_OK):
             raise InspectionError(f"{path}: bundled helper is not executable")
         print(f"OK {path} (helper architecture and executable permissions)")
+
+
+def inspect_msix_startup(root: Path) -> None:
+    """The packaged task must remain opt-in and deliver the automatic launch intent."""
+    try:
+        manifest = ET.parse(root / "AppxManifest.xml")
+        uap5 = "http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+        uap10 = "http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+        extensions = manifest.findall(f".//{{{uap5}}}Extension[@Category='windows.startupTask']")
+        if len(extensions) != 1:
+            raise ValueError("expected one startup task extension")
+        extension = extensions[0]
+        if extension.get("Executable") != "Keyguard.exe" or extension.get("EntryPoint") != "Windows.FullTrustApplication":
+            raise ValueError("startup task must target the full-trust Keyguard launcher")
+        if extension.get(f"{{{uap10}}}Parameters") != "--launch-at-login":
+            raise ValueError("startup task must deliver --launch-at-login")
+        tasks = extension.findall(f"{{{uap5}}}StartupTask")
+        if len(tasks) != 1 or tasks[0].get("TaskId") != "KeyguardStartup" or tasks[0].get("Enabled") != "false":
+            raise ValueError("KeyguardStartup must be declared once and disabled by default")
+    except (OSError, ValueError, ET.ParseError) as error:
+        raise InspectionError(f"{root}: invalid MSIX startup task: {error}") from error
+    print(f"OK {root} (opt-in startup task and launch intent)")
 
 
 def inspect_windows_runtime(root: Path, arch: str) -> None:
@@ -243,6 +285,68 @@ def inspect_msix_passkey_provider(root: Path) -> None:
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
         raise InspectionError(f"{root}: invalid MSIX passkey provider: {error}") from error
     print(f"OK {root} (passkey COM activation and identity)")
+
+
+def inspect_msix_browser_host_alias(root: Path) -> None:
+    """Browsers start the packaged browser connector only through its execution alias."""
+    try:
+        manifest = ET.parse(root / "AppxManifest.xml")
+        uap3 = "http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+        desktop = "http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+        aliases = [
+            (extension.get("Executable", ""), alias.get("Alias"))
+            for extension in manifest.findall(f".//{{{uap3}}}Extension")
+            if extension.get("Category") == "windows.appExecutionAlias"
+            for alias in extension.findall(f".//{{{desktop}}}ExecutionAlias")
+        ]
+        name = "keyguard-browser-host.exe"
+        executables = [executable for executable, alias in aliases if alias == name]
+        if len(executables) != 1:
+            raise ValueError(f"expected one {name} alias")
+        executable = root.joinpath(*executables[0].split("\\"))
+        if executable.name != name or not executable.is_file():
+            raise ValueError(f"the alias does not start a bundled {name}: {executables[0]}")
+    except (OSError, ValueError, ET.ParseError) as error:
+        raise InspectionError(f"{root}: invalid MSIX browser connector alias: {error}") from error
+    print(f"OK {root} (browser connector execution alias)")
+
+
+def inspect_msix_cli_alias(root: Path) -> None:
+    """The CLI alias must activate the bundled console binary from its own application entry."""
+    try:
+        manifest = ET.parse(root / "AppxManifest.xml")
+        ns = {
+            "appx": "http://schemas.microsoft.com/appx/manifest/foundation/windows10",
+            "uap": "http://schemas.microsoft.com/appx/manifest/uap/windows10",
+            "uap5": "http://schemas.microsoft.com/appx/manifest/uap/windows10/5",
+        }
+        desktop4 = "http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+        subsystem = f"{{{desktop4}}}Subsystem"
+        executable = r"app\resources\keyguard.exe"
+        apps = manifest.findall("appx:Applications/appx:Application", ns)
+        aliases = [
+            (app, extension, alias)
+            for app in apps
+            for extension in app.findall("appx:Extensions/uap5:Extension[@Category='windows.appExecutionAlias']", ns)
+            for alias in extension.findall("uap5:AppExecutionAlias", ns)
+            for _ in alias.findall("uap5:ExecutionAlias[@Alias='keyguard.exe']", ns)
+        ]
+        if len(aliases) != 1:
+            raise ValueError("expected one keyguard.exe alias")
+        app, extension, alias = aliases[0]
+        if (app.get("Executable") != executable or app.get("EntryPoint") != "Windows.FullTrustApplication"
+                or extension.get("Executable", executable) != executable
+                or extension.get("EntryPoint", "Windows.FullTrustApplication") != "Windows.FullTrustApplication"
+                or not (root / "app/resources/keyguard.exe").is_file()):
+            raise ValueError("the alias must start the bundled CLI")
+        if app.find("uap:VisualElements[@AppListEntry='none']", ns) is None:
+            raise ValueError("the CLI application must be hidden")
+        if (app.get(subsystem) != "console" or alias.get(subsystem) != "console"
+                or app.get(f"{{{desktop4}}}SupportsMultipleInstances") != "true"):
+            raise ValueError("the CLI application and alias must support concurrent console invocations")
+    except (OSError, ValueError, ET.ParseError) as error:
+        raise InspectionError(f"{root}: invalid MSIX CLI alias: {error}") from error
+    print(f"OK {root} (CLI execution alias)")
 
 
 def inspect_android(paths: Sequence[Path], expected_abis: Sequence[str], split_package: bool = False,

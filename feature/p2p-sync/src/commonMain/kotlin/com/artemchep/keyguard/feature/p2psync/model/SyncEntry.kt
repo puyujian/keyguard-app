@@ -46,6 +46,20 @@ enum class EntryKind(
         schema = KeyguardPartSchemas.urlOverride,
     ),
 
+    /** A blocked URI of autofill, synced between linked apps. */
+    @SerialName("urlBlock")
+    URL_BLOCK(
+        scope = SyncScope.APP,
+        schema = KeyguardPartSchemas.urlBlock,
+    ),
+
+    /** An app the user lets request passkeys for any website, synced between linked apps. */
+    @SerialName("privilegedApp")
+    PRIVILEGED_APP(
+        scope = SyncScope.APP,
+        schema = KeyguardPartSchemas.privilegedApp,
+    ),
+
     /** The key of the blobs the group keeps on the relay, see [ObjectKey]. */
     @SerialName("objectKey")
     OBJECT_KEY(
