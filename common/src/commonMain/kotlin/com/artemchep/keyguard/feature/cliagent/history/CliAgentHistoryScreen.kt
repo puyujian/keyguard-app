@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Pin
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Terminal
@@ -268,9 +269,11 @@ private fun CliAgentUsageHistoryRequestType.icon(): ImageVector = when (this) {
 
     CliAgentUsageHistoryRequestType.READ_LOCAL_ENV_FILE -> Icons.Outlined.Description
     CliAgentUsageHistoryRequestType.BROWSER_PAIR -> Icons.Outlined.Devices
+    CliAgentUsageHistoryRequestType.BROWSER_AUTHORIZE -> Icons.Outlined.Devices
     CliAgentUsageHistoryRequestType.BROWSER_UNLOCK -> Icons.Outlined.LockOpen
     CliAgentUsageHistoryRequestType.BROWSER_FILL -> Icons.Outlined.Password
     CliAgentUsageHistoryRequestType.BROWSER_TOTP -> Icons.Outlined.Pin
+    CliAgentUsageHistoryRequestType.BROWSER_CREATE_EMAIL_ALIAS -> Icons.Outlined.Email
     CliAgentUsageHistoryRequestType.BROWSER_SAVE -> Icons.Outlined.Save
     CliAgentUsageHistoryRequestType.BROWSER_NEVER_SAVE -> Icons.Outlined.Block
     CliAgentUsageHistoryRequestType.BROWSER_PASSKEY_GET,

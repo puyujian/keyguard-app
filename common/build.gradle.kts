@@ -323,6 +323,7 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.google.zxing.javase)
                 implementation(libs.harawata.appdirs)
+                implementation(libs.icu4j)
                 implementation(libs.directory.watcher)
                 implementation(libs.commons.lang3)
                 implementation(libs.java.jna)
@@ -481,6 +482,12 @@ val watchtowerBenchmarkProperties = listOf(
     "keyguard.watchtower.benchmark.warmup-iterations",
     "keyguard.watchtower.benchmark.measurement-iterations",
 )
+
+tasks.named<Test>("desktopTest") {
+    val stress = providers.environmentVariable("KEYGUARD_WATCHTOWER_STRESS").getOrElse("0")
+    inputs.property("KEYGUARD_WATCHTOWER_STRESS", stress)
+    environment("KEYGUARD_WATCHTOWER_STRESS", stress)
+}
 
 registerJvmBenchmark(
     "watchtowerBenchmark",

@@ -22,6 +22,7 @@ import com.artemchep.keyguard.common.model.GpgAgentFilter
 import com.artemchep.keyguard.common.model.GpgKeyserverConfig
 import com.artemchep.keyguard.common.model.NavAnimation
 import com.artemchep.keyguard.common.model.NavItemsConfig
+import com.artemchep.keyguard.common.model.PasskeyRelayServer
 import com.artemchep.keyguard.common.model.SshAgentFilter
 import com.artemchep.keyguard.common.service.Files
 import com.artemchep.keyguard.common.service.agent.AGENT_APPROVAL_PROMPT_TIMEOUT
@@ -71,10 +72,13 @@ class SettingsRepositoryImpl(
     companion object {
         private const val KEY_AUTOFILL_DEFAULT_MATCH_DETECTION = "autofill.default_match_detection"
         private const val KEY_AUTOFILL_INLINE_SUGGESTIONS = "autofill.inline_suggestions"
+        private const val KEY_AUTOFILL_KEYBOARD_MOVE_TO_NEXT_FIELD = "autofill.keyboard_move_to_next_field"
+        private const val KEY_AUTOFILL_KEYBOARD_SWITCH_BACK = "autofill.keyboard_switch_back"
         private const val KEY_AUTOFILL_MANUAL_SELECTION = "autofill.manual_selection"
         private const val KEY_AUTOFILL_RESPECT_AUTOFILL_OFF = "autofill.respect_autofill_off"
         private const val KEY_AUTOFILL_SAVE_REQUEST = "autofill.save_request"
         private const val KEY_AUTOFILL_SAVE_URI = "autofill.save_uri"
+        private const val KEY_PASSKEY_RELAY_SERVER = "passkey.relay_server"
         private const val KEY_AUTOFILL_ADVERTISE_PASSKEYS_SUPPORT = "autofill.advertise_passkeys_support"
         private const val KEY_AUTOFILL_ADVERTISE_PASSWORDS_SUPPORT = "autofill.advertise_passwords_support"
         private const val KEY_AUTOFILL_COPY_TOTP = "autofill.copy_totp"
@@ -92,6 +96,7 @@ class SettingsRepositoryImpl(
         private const val KEY_CHECK_PWNED_PASSWORDS = "watchtower_check_pwned_passwords"
         private const val KEY_CHECK_PWNED_SERVICES = "watchtower_check_pwned_services"
         private const val KEY_CHECK_TWO_FA = "watchtower_check_two_fa"
+        private const val KEY_CHECK_PIN_PASSWORDS = "watchtower_check_pin_passwords"
         private const val KEY_CHECK_PASSKEYS = "watchtower_check_passkeys"
         private const val KEY_WRITE_ACCESS = "exp.22.write_access"
         private const val KEY_DEBUG_PREMIUM = "debug_premium"
@@ -176,6 +181,12 @@ class SettingsRepositoryImpl(
     private val autofillInlineSuggestionsPref =
         store.getBoolean(KEY_AUTOFILL_INLINE_SUGGESTIONS, true)
 
+    private val autofillKeyboardMoveToNextFieldPref =
+        store.getBoolean(KEY_AUTOFILL_KEYBOARD_MOVE_TO_NEXT_FIELD, true)
+
+    private val autofillKeyboardSwitchBackPref =
+        store.getBoolean(KEY_AUTOFILL_KEYBOARD_SWITCH_BACK, true)
+
     private val autofillManualSelectionPref =
         store.getBoolean(KEY_AUTOFILL_MANUAL_SELECTION, true)
 
@@ -187,6 +198,13 @@ class SettingsRepositoryImpl(
 
     private val autofillSaveUriPref =
         store.getBoolean(KEY_AUTOFILL_SAVE_URI, false)
+
+    private val passkeyRelayServerPref = store.getObject<PasskeyRelayServer?>(
+        key = KEY_PASSKEY_RELAY_SERVER,
+        defaultValue = null,
+        serialize = { it?.key.orEmpty() },
+        deserialize = PasskeyRelayServer::fromKey,
+    )
 
     private val advertisePasskeysSupportPref =
         store.getBoolean(KEY_AUTOFILL_ADVERTISE_PASSKEYS_SUPPORT, true)
@@ -239,6 +257,9 @@ class SettingsRepositoryImpl(
 
     private val checkTwoFAPref =
         store.getBoolean(KEY_CHECK_TWO_FA, !isWatch)
+
+    private val checkPinPasswordsPref =
+        store.getBoolean(KEY_CHECK_PIN_PASSWORDS, true)
 
     private val checkPasskeysPref =
         store.getBoolean(KEY_CHECK_PASSKEYS, !isWatch)
@@ -540,7 +561,7 @@ class SettingsRepositoryImpl(
         store.getBoolean(KEY_START_IN_BACKGROUND, true)
 
     private val closeToTrayPref =
-        store.getBoolean(KEY_CLOSE_TO_TRAY, false)
+        store.getBoolean(KEY_CLOSE_TO_TRAY, true)
 
     private val minimizeOnCopyPref =
         store.getBoolean(KEY_MINIMIZE_ON_COPY, false)
@@ -635,10 +656,13 @@ class SettingsRepositoryImpl(
         listOf(
             autofillDefaultMatchDetectionPref,
             autofillInlineSuggestionsPref,
+            autofillKeyboardMoveToNextFieldPref,
+            autofillKeyboardSwitchBackPref,
             autofillManualSelectionPref,
             autofillRespectAutofillOffPref,
             autofillSaveRequestPref,
             autofillSaveUriPref,
+            passkeyRelayServerPref,
             autofillCopyTotpPref,
             vaultPersistPref,
             vaultLockAfterRebootPref,
@@ -653,6 +677,7 @@ class SettingsRepositoryImpl(
             checkPwnedPasswordsPref,
             checkPwnedServicesPref,
             checkTwoFAPref,
+            checkPinPasswordsPref,
             checkPasskeysPref,
             writeAccessPref,
             debugPremiumPref,
@@ -762,6 +787,18 @@ class SettingsRepositoryImpl(
 
     override fun getAutofillInlineSuggestions() = autofillInlineSuggestionsPref
 
+    override fun setAutofillKeyboardMoveToNextField(moveToNextField: Boolean) =
+        autofillKeyboardMoveToNextFieldPref
+            .setAndCommit(moveToNextField)
+
+    override fun getAutofillKeyboardMoveToNextField() = autofillKeyboardMoveToNextFieldPref
+
+    override fun setAutofillKeyboardSwitchBack(switchBack: Boolean) =
+        autofillKeyboardSwitchBackPref
+            .setAndCommit(switchBack)
+
+    override fun getAutofillKeyboardSwitchBack() = autofillKeyboardSwitchBackPref
+
     override fun setAutofillManualSelection(manualSelection: Boolean) = autofillManualSelectionPref
         .setAndCommit(manualSelection)
 
@@ -780,6 +817,11 @@ class SettingsRepositoryImpl(
 
     override fun setAutofillSaveUri(saveUri: Boolean) = autofillSaveUriPref
         .setAndCommit(saveUri)
+
+    override fun getPasskeyRelayServer() = passkeyRelayServerPref
+
+    override fun setPasskeyRelayServer(server: PasskeyRelayServer?) = passkeyRelayServerPref
+        .setAndCommit(server)
 
     override fun getAdvertisePasskeysSupport() = advertisePasskeysSupportPref
 
@@ -888,6 +930,11 @@ class SettingsRepositoryImpl(
         .setAndCommit(checkTwoFA)
 
     override fun getCheckTwoFA() = checkTwoFAPref
+
+    override fun setCheckPinPasswords(checkPinPasswords: Boolean) = checkPinPasswordsPref
+        .setAndCommit(checkPinPasswords)
+
+    override fun getCheckPinPasswords() = checkPinPasswordsPref
 
     override fun setCheckPasskeys(checkPasskeys: Boolean) = checkPasskeysPref
         .setAndCommit(checkPasskeys)

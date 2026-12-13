@@ -209,7 +209,8 @@ data class BrowserExtensionSession(
     /**
      * Over native messaging, `chrome-extension://<id>/` for a Chromium
      * browser, or the ID of a Firefox extension. Over WebSocket,
-     * `chrome-extension://<id>` or `moz-extension://<host>`.
+     * `chrome-extension://<id>`, `moz-extension://<host>`, or
+     * `safari-web-extension://` for any Safari extension.
      */
     val origin: String,
     /** The browser process that started the connector, for display; empty over WebSocket. */
@@ -258,6 +259,15 @@ sealed interface BrowserOperation {
         val code: String,
         /** Prefilled from the verified browser, or else from the extension. */
         val suggestedName: String,
+    ) : BrowserOperation
+
+    /**
+     * Confirming a new run of a paired browser. The user compares the
+     * [code] with the one the extension shows.
+     */
+    data class Authorize(
+        /** Six decimal digits. */
+        val code: String,
     ) : BrowserOperation
 
     /** Unlocking the vault; the prompt resolves itself once the vault unlocks. */

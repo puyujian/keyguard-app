@@ -138,6 +138,10 @@ class GetPasswordImpl(
                     is KeyPairConfig.Ed25519 -> {
                         keyPairGenerator.ed25519()
                     }
+
+                    is KeyPairConfig.Mldsa44Ed25519 -> {
+                        keyPairGenerator.mldsa44Ed25519()
+                    }
                 }
             }
                 .effectMap {
@@ -151,6 +155,7 @@ class GetPasswordImpl(
                 when (val cfg = config.config) {
                     is GpgKeyConfig.Modern,
                     is GpgKeyConfig.Rsa,
+                    is GpgKeyConfig.MlDsa65MlKem768,
                         -> gpgKeyGenerator.generate(cfg)
                 }
             }

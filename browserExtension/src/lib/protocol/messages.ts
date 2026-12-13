@@ -1,9 +1,25 @@
 // The requests, responses and events of protocol/README.md §4–§6 and §9.
+import { fromBase64 } from "../util/bytes";
 import { isObject } from "../util/json";
 import type { JsonObject } from "./framing";
 
-/** The protocol versions this extension speaks; `hello` offers [max]. */
-export const PROTOCOL_VERSIONS = { min: 1, max: 1 } as const;
+/**
+ * The protocol versions this extension speaks; `hello` offers [max]. From
+ * version 2 on, a session reaches the vault only with the run token of
+ * protocol/README.md §8; version 1 apps don't know it.
+ */
+export const PROTOCOL_VERSIONS = { min: 1, max: 2 } as const;
+
+/** The first protocol version with run tokens. */
+export const RUN_TOKEN_VERSION = 2;
+
+/** The size of a run token, in bytes. */
+const RUN_TOKEN_SIZE = 32;
+
+/** A run token is [RUN_TOKEN_SIZE] bytes, encoded in padded Base64. */
+export function isRunToken(value: unknown): value is string {
+  return typeof value === "string" && value.length === 44 && fromBase64(value)?.length === RUN_TOKEN_SIZE;
+}
 
 /**
  * The app's answer to `hello`: `ok` within [versions]; `app_outdated` below
@@ -22,15 +38,17 @@ export function checkVersion(
 }
 
 export type VaultState = "locked" | "unlocked";
-export type Capability = "passkeys" | "save";
+export type Capability = "passkeys" | "save" | "email_aliases";
 
 /** The optional features this extension implements, offered in every `hello`. */
-export const CAPABILITIES: readonly Capability[] = ["passkeys", "save"];
+export const CAPABILITIES: readonly Capability[] = ["passkeys", "save", "email_aliases"];
 
 /** The error codes of §9. Unknown codes are failures without a retry. */
 export type ProtocolErrorCode =
   | "vault_locked"
   | "unpaired"
+  /** The session is paired, but holds no run token of this run of the browser. */
+  | "unauthorized"
   | "update_required"
   | "user_denied"
   | "approval_timeout"
@@ -79,9 +97,33 @@ export interface CancelRequest {
   target: number;
 }
 
-/** The answer to `pair_reveal` and `unlock`. */
+/** The answer to `unlock` and `authorize`. */
 export interface VaultResponse {
   vault: VaultState;
+}
+
+/** The answer to `pair_reveal`, and from version 2 on, the run token of this run of the browser. */
+export interface PairRevealResponse extends VaultResponse {
+  /** Base64 of 32 bytes. Version 1 apps don't send it. */
+  token?: string;
+}
+
+/** `authorize_commit`: the commitment of the confirmation of a new run, protocol §8. */
+export interface AuthorizeCommitRequest {
+  /** Base64 of 32 bytes. */
+  commit: string;
+}
+
+/** The answer to `authorize_reveal`: the run token of this run of the browser. */
+export interface AuthorizedResponse extends VaultResponse {
+  /** Base64 of 32 bytes. */
+  token: string;
+}
+
+/** `authorize`: presents the run token kept from earlier in this run of the browser. */
+export interface AuthorizeRequest {
+  /** Base64 of 32 bytes. */
+  token: string;
 }
 
 /**
@@ -205,13 +247,20 @@ export interface HandleRequest extends FramePage {
   handle: string;
 }
 
+export interface FillRequest extends HandleRequest {
+  /** `true` asks for the item's current one-time password too, see [FillResponse.totp]. */
+  totp?: boolean;
+}
+
 export interface FillResponse {
   username?: string;
   password?: string;
+  /** The item's current one-time password, for a [FillRequest.totp]. */
+  totp?: string;
 }
 
-/** The values of a `fill` response, without the response's `id` and `ok`. */
-export function fillValues(response: FillResponse): FillResponse {
+/** The values a document fills of a `fill` response: not the response's `id`, `ok` or `totp`. */
+export function fillValues(response: FillResponse): Pick<FillResponse, "username" | "password"> {
   return {
     ...(response.username !== undefined ? { username: response.username } : {}),
     ...(response.password !== undefined ? { password: response.password } : {}),
@@ -220,6 +269,12 @@ export function fillValues(response: FillResponse): FillResponse {
 
 export interface TotpResponse {
   code: string;
+}
+
+export interface EmailAliasProvider {
+  handle: string;
+  name: string;
+  service: string;
 }
 
 export interface GenerateRequest extends PagePrivacy {
@@ -267,12 +322,17 @@ export interface PasskeyResponse {
 export interface Requests {
   hello: [HelloRequest, HelloResponse];
   pair_commit: [PairCommitRequest, PairCommitResponse];
-  pair_reveal: [PairRevealRequest, VaultResponse];
+  pair_reveal: [PairRevealRequest, PairRevealResponse];
+  authorize_commit: [AuthorizeCommitRequest, PairCommitResponse];
+  authorize_reveal: [PairRevealRequest, AuthorizedResponse];
+  authorize: [AuthorizeRequest, VaultResponse];
   unlock: [Record<string, never>, VaultResponse];
   suggest: [SuggestRequest, SuggestResponse];
   search: [SearchRequest, SearchResponse];
-  fill: [HandleRequest, FillResponse];
+  fill: [FillRequest, FillResponse];
   totp: [HandleRequest, TotpResponse];
+  list_email_alias_providers: [PagePrivacy & { url: string }, { providers: EmailAliasProvider[] }];
+  create_email_alias: [PagePrivacy & { url: string; handle: string }, { alias: string }];
   generate: [GenerateRequest, GenerateResponse];
   save: [SaveRequest, Record<string, never>];
   never_save: [NeverSaveRequest, Record<string, never>];
@@ -344,12 +404,19 @@ const isSearchItem = shape({ ...ITEM_FIELDS, matched: isBoolean });
 const RESPONSE_SHAPES: { [T in RequestType]: Check } = {
   hello: shape({ protocol: isInteger, capabilities: arrayOf(isString), paired: isBoolean, vault: isString }),
   pair_commit: shape({ nonce: isString }),
-  pair_reveal: shape({ vault: isString }),
+  pair_reveal: shape({ vault: isString, token: optional(isRunToken) }),
+  authorize_commit: shape({ nonce: isString }),
+  authorize_reveal: shape({ vault: isString, token: isRunToken }),
+  authorize: shape({ vault: isString }),
   unlock: shape({ vault: isString }),
   suggest: shape({ blocked: isBoolean, save_blocked: isBoolean, truncated: isBoolean, items: arrayOf(isItem) }),
   search: shape({ blocked: isBoolean, truncated: isBoolean, items: arrayOf(isSearchItem) }),
-  fill: shape({ username: optional(isString), password: optional(isString) }),
+  fill: shape({ username: optional(isString), password: optional(isString), totp: optional(isString) }),
   totp: shape({ code: isString }),
+  list_email_alias_providers: shape({
+    providers: arrayOf(shape({ handle: isString, name: isString, service: isString })),
+  }),
+  create_email_alias: shape({ alias: isString }),
   generate: shape({ password: isString }),
   save: shape({}),
   never_save: shape({}),

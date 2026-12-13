@@ -72,6 +72,9 @@
     <plurals name="exportaccount_items_count_plural">
         <item quantity="other"><xliff:g id="number">%1$d</xliff:g> 個條目</item>
     </plurals>
+    <plurals name="skipped_undecryptable_entries_note">
+        <item quantity="other"><xliff:g id="number">%1$d</xliff:g> entries no key in your vault can decrypt</item>
+    </plurals>
     <plurals name="skipped_items_note">
         <item quantity="other"><xliff:g id="number">%1$d</xliff:g> 個條目</item>
     </plurals>
@@ -104,6 +107,15 @@
     </plurals>
     <plurals name="import_review_identities_note">
         <item quantity="other"><xliff:g id="number">%1$d</xliff:g> identities</item>
+    </plurals>
+    <plurals name="import_review_bank_accounts_note">
+        <item quantity="other"><xliff:g id="number">%1$d</xliff:g> bank accounts</item>
+    </plurals>
+    <plurals name="import_review_drivers_licenses_note">
+        <item quantity="other"><xliff:g id="number">%1$d</xliff:g> driver's licenses</item>
+    </plurals>
+    <plurals name="import_review_passports_note">
+        <item quantity="other"><xliff:g id="number">%1$d</xliff:g> passports</item>
     </plurals>
     <plurals name="import_review_notes_note">
         <item quantity="other"><xliff:g id="number">%1$d</xliff:g> notes</item>
@@ -151,6 +163,9 @@
     <plurals name="pref_item_hibp_api_token_error_plural">
         <item quantity="other">請輸入 <xliff:g id="length" example="32">%1$d</xliff:g> 個字元的十六進位 HIBP API 權杖</item>
     </plurals>
+    <plurals name="pref_item_check_pin_passwords_text">
+        <item quantity="other">Include passwords of up to <xliff:g id="length" example="12">%1$d</xliff:g> digits, such as bank card PINs, in the weak and pwned password checks</item>
+    </plurals>
     <plurals name="ciphers_action_trash_confirmation_text_plural">
         <item quantity="other">在回收站中超過 <xliff:g id="days" example="30">%1$d</xliff:g> 天的項目會自動刪除。</item>
     </plurals>
@@ -171,6 +186,9 @@
     </plurals>
     <plurals name="attachment_preview_gpg_skipped_certificates_plural">
         <item quantity="other"><xliff:g id="count" example="2">%1$d</xliff:g> certificates could not be read</item>
+    </plurals>
+    <plurals name="attachment_preview_pem_skipped_blocks_plural">
+        <item quantity="other"><xliff:g id="count" example="2">%1$d</xliff:g> additional blocks not shown</item>
     </plurals>
     <plurals name="attachment_preview_json_properties">
         <item quantity="other"><xliff:g id="count" example="2">%1$d</xliff:g> properties</item>
@@ -206,11 +224,17 @@
     <plurals name="browser_extension_search_truncated_plural">
         <item quantity="other">Showing the first <xliff:g id="count" example="20">%1$d</xliff:g> logins. Type more to narrow the search.</item>
     </plurals>
+    <plurals name="browser_extension_not_paired_websocket_text_plural">
+        <item quantity="other">In the Keyguard desktop app, select Pair over WebSocket in Settings → Autofill → Browser extension. Then pair here within <xliff:g id="count" example="5">%1$d</xliff:g> minutes.</item>
+    </plurals>
     <plurals name="browser_extension_pairings_count_plural">
         <item quantity="other"><xliff:g id="count" example="2">%1$d</xliff:g> paired browsers</item>
     </plurals>
     <plurals name="browser_extension_connected_count_plural">
         <item quantity="other"><xliff:g id="count" example="2">%1$d</xliff:g> connected</item>
+    </plurals>
+    <plurals name="browser_extension_websocket_pair_text_plural">
+        <item quantity="other">Allows pairing over WebSocket for <xliff:g id="count" example="5">%1$d</xliff:g> minutes</item>
     </plurals>
     <plurals name="secret_scan_checked_plural">
         <item quantity="other">Checked <xliff:g id="count" example="1200">%1$d</xliff:g> files</item>
@@ -223,5 +247,38 @@
     </plurals>
     <plurals name="secret_scan_changed_files_plural">
         <item quantity="other"><xliff:g id="count" example="2">%1$d</xliff:g> files changed since the scan and were skipped</item>
+    </plurals>
+    <plurals name="syncstatus_problems_plural">
+        <item quantity="other"><xliff:g id="number" example="2">%1$d</xliff:g> problems to fix</item>
+    </plurals>
+    <plurals name="syncstatus_syncing_accounts_plural">
+        <item quantity="other">Updating <xliff:g id="number" example="2">%1$d</xliff:g> accounts</item>
+    </plurals>
+    <plurals name="syncstatus_pending_changes_plural">
+        <item quantity="other"><xliff:g id="number" example="2">%1$d</xliff:g> changes waiting to upload</item>
+    </plurals>
+    <plurals name="syncstatus_issue_failed_items_plural">
+        <item quantity="other"><xliff:g id="number" example="2">%1$d</xliff:g> items failed to sync</item>
+    </plurals>
+    <plurals name="syncstatus_issue_failed_folders_plural">
+        <item quantity="other"><xliff:g id="number" example="2">%1$d</xliff:g> folders failed to sync</item>
+    </plurals>
+    <plurals name="otp_migration_batch_progress">
+        <item quantity="other"><xliff:g id="scanned">%1$d</xliff:g> of <xliff:g id="total">%2$d</xliff:g> QR codes scanned</item>
+    </plurals>
+    <plurals name="otp_migration_unsupported">
+        <item quantity="other">Skipped <xliff:g id="number">%1$d</xliff:g> accounts: Keyguard can't generate their codes.</item>
+    </plurals>
+    <plurals name="otp_migration_summary_create">
+        <item quantity="other">Create <xliff:g id="number">%1$d</xliff:g> new items.</item>
+    </plurals>
+    <plurals name="otp_migration_summary_update">
+        <item quantity="other">Add one-time passwords to <xliff:g id="number">%1$d</xliff:g> existing items.</item>
+    </plurals>
+    <plurals name="otp_migration_summary_replace">
+        <item quantity="other">Replace <xliff:g id="number">%1$d</xliff:g> existing one-time passwords.</item>
+    </plurals>
+    <plurals name="otp_migration_success_text">
+        <item quantity="other"><xliff:g id="number">%1$d</xliff:g> one-time passwords have been imported.</item>
     </plurals>
 </resources>

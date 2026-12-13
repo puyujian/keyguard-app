@@ -8,15 +8,17 @@ import { BackgroundController } from "../src/lib/background/controller";
 import { TabWatch, type MessageSenderLike } from "../src/lib/background/frames";
 import { PageController } from "../src/lib/background/pages";
 import { siteIconUrl } from "../src/lib/background/siteIcon";
+import type { SessionArea } from "../src/lib/pairing/runToken";
 import { UnsupportedStoreVersion, type StorageArea } from "../src/lib/pairing/store";
 import { NativeCryptoError } from "../src/lib/crypto/nativeCrypto";
 import type { NativeCryptoNoise, NoiseKeyPair } from "../src/lib/crypto/noise";
 import { loadNoise, WasmUnavailable } from "../src/lib/crypto/wasm";
 import { NATIVE_HOST_NAME } from "../src/lib/native/connection";
 import { OptionsStore } from "../src/lib/options/store";
-import { PROTOCOL_VERSIONS, type FramePage } from "../src/lib/protocol/messages";
+import { PROTOCOL_VERSIONS, RUN_TOKEN_VERSION, type FramePage } from "../src/lib/protocol/messages";
 import { SessionClosed } from "../src/lib/protocol/session";
 import type { TransportKind } from "../src/lib/transport/transport";
+import { prologueOrigin, SAFARI_WEBSOCKET_ORIGIN } from "../src/lib/util/browserInfo";
 import { fromBase64, toHex } from "../src/lib/util/bytes";
 import {
   FakeAgent,
@@ -87,6 +89,7 @@ function setup(
     handler?: Handler;
     connectorMissing?: boolean;
     capabilities?: string[];
+    versions?: FakeAppOptions["versions"];
     noise?: NativeCryptoNoise;
     /** Fails each load of the crypto, as a browser without WebAssembly. */
     noiseError?: Error;
@@ -95,6 +98,8 @@ function setup(
     transport?: TransportKind;
     /** The transport the options change to before it starts. */
     changedTransport?: TransportKind;
+    /** Safari's UUID of this launch: WebSocket only, with Safari's constant origin. */
+    safari?: string;
   } = {},
 ) {
   const ports: FakeNativePort[] = [];
@@ -111,12 +116,21 @@ function setup(
     pairedKeys: new Set<string>(),
     webSocketPairedKeys: new Set<string>(),
   };
+  const safari = options.safari !== undefined;
+  // What the agent passes the app: the constant for Safari's origins.
+  const webSocketOrigin = safari ? SAFARI_WEBSOCKET_ORIGIN : WS_ORIGIN;
+  // As entrypoints/background.ts composes the prologue's origin: the runtime and the page's origin.
+  const runtime = safari
+    ? { id: "com.artemchep.keyguard.safari", getURL: () => `safari-web-extension://${options.safari}/` }
+    : { id: EXTENSION_ID, getURL: () => ORIGIN };
+  const locationOrigin = safari ? `safari-web-extension://${options.safari}` : WS_ORIGIN;
   const appOptions = (transport: TransportKind): FakeAppOptions => ({
     noise,
-    origin: transport === "websocket" ? WS_ORIGIN : ORIGIN,
+    origin: transport === "websocket" ? webSocketOrigin : ORIGIN,
     keys: app.keys,
     pairedKeys: transport === "websocket" ? app.webSocketPairedKeys : app.pairedKeys,
     ...(options.handler ? { handler: options.handler } : {}),
+    ...(options.versions ? { versions: options.versions } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
   });
   const tabs: Record<number, string> = {
@@ -142,6 +156,23 @@ function setup(
       await fakeBrowser.storage.local.set(items);
     },
   };
+  /** `storage.session`; `failing` makes each call fail, as a broken area. */
+  const session = { failing: false, writeBarrier: null as Promise<void> | null };
+  const sessionStorage: SessionArea = {
+    get: async (key) => {
+      if (session.failing) throw new Error("storage.session failed");
+      return fakeBrowser.storage.session.get(key);
+    },
+    set: async (items) => {
+      if (session.failing) throw new Error("storage.session failed");
+      if (session.writeBarrier) await session.writeBarrier;
+      await fakeBrowser.storage.session.set(items);
+    },
+    remove: async (key) => {
+      if (session.failing) throw new Error("storage.session failed");
+      await fakeBrowser.storage.session.remove(key);
+    },
+  };
   /** Holds the writes until the returned function runs. */
   const holdWrites = () => {
     let release: () => void = () => undefined;
@@ -152,6 +183,7 @@ function setup(
     };
   };
   const controller = new BackgroundController({
+    sessionStorage,
     connectNative: (application) => {
       expect(application).toBe(NATIVE_HOST_NAME);
       const port = new FakeNativePort();
@@ -171,8 +203,9 @@ function setup(
     loadNoise: () =>
       options.noiseError ? Promise.reject(options.noiseError) : Promise.resolve(options.noise ?? noise),
     storage,
-    origin: (transport) => (transport === "websocket" ? WS_ORIGIN : ORIGIN),
-    browserName: "Chrome",
+    ...(safari ? { webSocketOnly: true } : {}),
+    origin: (transport) => prologueOrigin(transport, runtime, locationOrigin, safari),
+    browserName: safari ? "Safari" : "Chrome",
     tab: tabOf,
     copyText: async (text) => {
       copies.push(text);
@@ -242,6 +275,7 @@ function setup(
     tabWatch,
     writes,
     holdWrites,
+    session,
   };
 }
 
@@ -320,7 +354,7 @@ describe("BackgroundController", () => {
       id: 1,
       type: "hello",
       protocol: PROTOCOL_VERSIONS.max,
-      capabilities: ["passkeys", "save"],
+      capabilities: ["passkeys", "save", "email_aliases"],
     });
 
     app.vault = "unlocked";
@@ -377,6 +411,318 @@ describe("BackgroundController", () => {
     await context.controller.calls.unlock({});
     expect(context.status().kind).toBe("unlocked");
     expect(context.statuses).toContainEqual({ kind: "locked", unlocking: true });
+  });
+
+  describe("run tokens", () => {
+    /** The run tokens in `storage.session`. */
+    const sessionTokens = async () => fakeBrowser.storage.session.get(null);
+
+    /** Ends the session and starts a new one with the app: a reconnect, or a restart of the background. */
+    function reconnect(context: ReturnType<typeof setup>) {
+      context.host().status("app_unavailable");
+      return context.host().ready();
+    }
+
+    /**
+     * A new background with the same app, which keeps its run tokens: after
+     * MV3 suspension, or with [newRun], after the browser quit, which clears
+     * `storage.session`.
+     */
+    async function restart(
+      context: ReturnType<typeof setup>,
+      options: Parameters<typeof setup>[0] & { newRun?: boolean } = {},
+    ) {
+      if (options.newRun === true) await fakeBrowser.storage.session.clear();
+      const restarted = setup(options);
+      restarted.app.keys = context.app.keys;
+      for (const key of context.app.pairedKeys) restarted.app.pairedKeys.add(key);
+      const { runTokens } = context.host().app!;
+      const app = restarted.host().ready();
+      for (const [key, token] of runTokens) app.runTokens.set(key, token);
+      return { restarted, app };
+    }
+
+    it("pairs with a v1 desktop app without storing a run token", async () => {
+      const context = setup({ versions: { min: 1, max: 1 } });
+      await pair(context);
+      expect(await sessionTokens()).toEqual({});
+      const app = reconnect(context);
+      await context.waitFor("locked");
+      expect(app.requests.map((r) => r.type)).toEqual(["hello"]);
+    });
+
+    it("keeps a revoked pin and token forgotten when pairing storage is slow", async () => {
+      const context = setup();
+      const app = context.host().ready();
+      await context.waitFor("not_paired");
+      app.vault = "unlocked";
+      let release = () => {};
+      context.session.writeBarrier = new Promise<void>((resolve) => (release = resolve));
+      const pairing = context.controller.calls.pair({});
+      await context.waitFor("unlocked");
+      app.event({ event: "revoked" });
+      await context.waitFor("not_paired");
+      release();
+      await pairing;
+      await until(async () => Object.keys(await sessionTokens()).length === 0, "the token to go");
+      expect((await stored())!.pairing).toBeUndefined();
+    });
+
+    it("keeps the session available for pairing when a resume reports unpaired", async () => {
+      const context = setup({ handler: (r) => (r.type === "authorize" ? { error: "unpaired" } : undefined) });
+      await pair(context);
+      reconnect(context);
+      await context.waitFor("not_paired");
+      await until(async () => (await stored())?.pairing === undefined, "the pin to go");
+      expect(context.controller.sessionId).not.toBeNull();
+      expect(await sessionTokens()).toEqual({});
+    });
+
+    it.each([
+      ["invalid_request", "unconfirmed"],
+      ["not_supported", "protocol_error"],
+    ] as const)("handles %s during resume without requesting an extension update", async (error, kind) => {
+      const context = setup({ handler: (r) => (r.type === "authorize" ? { error } : undefined) });
+      await pair(context);
+      reconnect(context);
+      await context.waitFor(kind);
+      if (kind === "unconfirmed") expect(await sessionTokens()).toEqual({});
+    });
+
+    it("backs off when hello succeeds but silent authorization keeps failing", async () => {
+      const context = setup({
+        backoffMs: 5,
+        handler: (r) => (r.type === "authorize" ? { error: "not_allowed" } : undefined),
+      });
+      await pair(context);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        context.ports.at(-1)!.close();
+        await reconnectsAfter(context, 5);
+        await refuseSession(context);
+        await reconnectsAfter(context, 10);
+        await refuseSession(context);
+        await reconnectsAfter(context, 20);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ignores an unlock response after the run loses authorization", async () => {
+      let release = () => {};
+      const barrier = new Promise<void>((resolve) => (release = resolve));
+      const context = setup({
+        handler: async (r) => {
+          if (r.type !== "unlock") return undefined;
+          await barrier;
+          return { vault: "unlocked" };
+        },
+      });
+      await pair(context);
+      const app = context.host().app!;
+      const unlocking = context.controller.unlock();
+      await until(() => app.requests.some((r) => r.type === "unlock"), "the pending unlock");
+      app.authorized = false;
+      await expect(context.controller.request("generate", {})).rejects.toMatchObject({ code: "unauthorized" });
+      release();
+      await unlocking;
+      expect(context.status()).toEqual({ kind: "unconfirmed", confirmation: { phase: "idle" } });
+    });
+
+    it("keeps the new pairing's state after an old confirmation fails", async () => {
+      let release = () => {};
+      const barrier = new Promise<void>((resolve) => (release = resolve));
+      const context = setup({
+        handler: async (r) => {
+          if (r.type !== "authorize_reveal") return undefined;
+          await barrier;
+          return { error: "user_denied" };
+        },
+      });
+      await pair(context);
+      const app = context.host().app!;
+      const expireRun = async () => {
+        app.authorized = false;
+        await expect(context.controller.request("generate", {})).rejects.toMatchObject({ code: "unauthorized" });
+      };
+      await expireRun();
+      const old = context.controller.calls.confirm({});
+      await until(() => app.requests.some((r) => r.type === "authorize_reveal"), "the old confirmation");
+      app.event({ event: "revoked" });
+      app.paired = false;
+      app.vault = "unlocked";
+      await context.waitFor("not_paired");
+      await context.controller.calls.pair({});
+      await expireRun();
+      release();
+      await expect(old).rejects.toMatchObject({ code: "user_denied" });
+      expect(context.status()).toEqual({ kind: "unconfirmed", confirmation: { phase: "idle" } });
+    });
+
+    it("ignores an old authorization failure after another confirmation", async () => {
+      let release = () => {};
+      const barrier = new Promise<void>((resolve) => (release = resolve));
+      const context = setup({
+        handler: async (r) => {
+          if (r.type !== "generate") return undefined;
+          await barrier;
+          return { error: "unauthorized" };
+        },
+      });
+      await pair(context);
+      const app = context.host().app!;
+      const late = context.controller.request("generate", {});
+      await until(() => app.requests.some((r) => r.type === "generate"), "the first request");
+      app.authorized = false;
+      await expect(context.controller.unlock()).rejects.toMatchObject({ code: "unauthorized" });
+      await context.controller.calls.confirm({});
+      release();
+      await expect(late).rejects.toMatchObject({ code: "unauthorized" });
+      expect(context.status().kind).toBe("locked");
+      expect(Object.keys(await sessionTokens())).toHaveLength(1);
+    });
+
+    it.each(["revoked", "disabled"] as const)("keeps %s during a delayed authorization", async (event) => {
+      const paired = setup();
+      await pair(paired);
+      let release = () => {};
+      const barrier = new Promise<void>((resolve) => (release = resolve));
+      const { restarted, app } = await restart(paired, {
+        newRun: true,
+        handler: async (r) => {
+          if (r.type === "authorize_reveal") await barrier;
+          return undefined;
+        },
+      });
+      await restarted.waitFor("unconfirmed");
+      const confirmation = restarted.controller.calls.confirm({}).catch(() => null);
+      await until(() => app.requests.some((r) => r.type === "authorize_reveal"), "the pending confirmation");
+      app.event({ event });
+      const expected = event === "revoked" ? "not_paired" : "integration_disabled";
+      await restarted.waitFor(expected);
+      release();
+      await confirmation;
+      expect(restarted.status().kind).toBe(expected);
+      expect(await sessionTokens()).toEqual({});
+    });
+
+    it("keeps the token of pairing in storage.session only, and resumes with it without a prompt", async () => {
+      const context = setup();
+      await pair(context);
+      const kept = Object.values(await sessionTokens()) as { token: string; publicKey: string }[];
+      expect(kept).toHaveLength(1);
+      const token = kept[0]!.token;
+      expect(fromBase64(token)).toHaveLength(32);
+      expect(kept[0]!.publicKey).toBe((await stored())!.publicKey);
+      // Never in the profile.
+      expect(JSON.stringify(await fakeBrowser.storage.local.get(null))).not.toContain(token);
+
+      const app = reconnect(context);
+      await context.waitFor("locked");
+      expect(app.requests.map((it) => it.type)).toEqual(["hello", "authorize"]);
+      expect(app.requests[1]).toMatchObject({ token });
+    });
+
+    it("a new background resumes from storage.session, as after MV3 suspension", async () => {
+      const context = setup();
+      await pair(context);
+      const { restarted, app } = await restart(context);
+      await restarted.waitFor("locked");
+      expect(app.requests.map((it) => it.type)).toEqual(["hello", "authorize"]);
+    });
+
+    it("a new run of the browser asks nothing until the user confirms it in the popup", async () => {
+      const paired = setup();
+      await pair(paired);
+      const { restarted: context, app } = await restart(paired, { newRun: true });
+      await context.waitFor("unconfirmed");
+      expect(context.status()).toEqual({ kind: "unconfirmed", confirmation: { phase: "idle" } });
+      expect(app.requests.map((it) => it.type)).toEqual(["hello"]);
+      // Pages and the popup reach nothing meanwhile, and nothing is sent.
+      await expect(context.controller.request("generate", {})).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(context.controller.unlock()).rejects.toMatchObject({ code: "disconnected" });
+      expect(app.requests.map((it) => it.type)).toEqual(["hello"]);
+
+      const confirmation = context.controller.calls.confirm({});
+      // One confirmation at a time.
+      await expect(context.controller.calls.confirm({})).rejects.toMatchObject({ code: "busy" });
+      await confirmation;
+      // Both sides showed the code of this connection.
+      const shown = context.statuses.flatMap((it) =>
+        it.kind === "unconfirmed" && it.confirmation.phase === "confirm" ? [it.confirmation.code] : [],
+      );
+      expect(shown).toEqual([app.authorizationCode]);
+      expect(context.status()).toEqual({ kind: "locked", unlocking: false });
+      expect(app.requests.map((it) => it.type)).toEqual(["hello", "authorize_commit", "authorize_reveal"]);
+      const kept = Object.values(await sessionTokens()) as { token: string }[];
+      expect(kept.map((it) => it.token)).toEqual([app.runTokens.values().next().value]);
+    });
+
+    it("forgets a token the app no longer knows, as after a restart of the app", async () => {
+      const context = setup();
+      await pair(context);
+      context.host().app!.forgetRunToken();
+      const app = reconnect(context);
+      await context.waitFor("unconfirmed");
+      expect(app.requests.map((it) => it.type)).toEqual(["hello", "authorize"]);
+      expect(await sessionTokens()).toEqual({});
+    });
+
+    it("waits for a new confirmation once the app ends the token mid-session", async () => {
+      let ended = false;
+      const context = setup({
+        handler: (request) => (ended && request.type === "unlock" ? { error: "unauthorized" } : undefined),
+      });
+      await pair(context);
+      ended = true;
+      await expect(context.controller.unlock()).rejects.toMatchObject({ code: "unauthorized" });
+      await context.waitFor("unconfirmed");
+      expect(await sessionTokens()).toEqual({});
+    });
+
+    it("shows a denied confirmation, and confirms on retry", async () => {
+      let deny = true;
+      const paired = setup();
+      await pair(paired);
+      const { restarted: context } = await restart(paired, {
+        newRun: true,
+        handler: (request) => (deny && request.type === "authorize_reveal" ? { error: "user_denied" } : undefined),
+      });
+      await context.waitFor("unconfirmed");
+      await expect(context.controller.calls.confirm({})).rejects.toMatchObject({ code: "user_denied" });
+      expect(context.status()).toEqual({
+        kind: "unconfirmed",
+        confirmation: { phase: "failed", error: "user_denied" },
+      });
+      deny = false;
+      await context.controller.calls.confirm({});
+      expect(context.status()).toEqual({ kind: "locked", unlocking: false });
+    });
+
+    it("keeps the token in memory when storage.session fails", async () => {
+      const context = setup();
+      context.session.failing = true;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        await pair(context);
+        const token = context.host().app!.runTokens.values().next().value as string;
+        const app = reconnect(context);
+        await context.waitFor("locked");
+        expect(app.requests.map((it) => it.type)).toEqual(["hello", "authorize"]);
+        // No report holds the token.
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("forgets the token with the pairing the app revokes", async () => {
+      const context = setup();
+      await pair(context);
+      context.host().app!.event({ event: "revoked" });
+      await context.waitFor("not_paired");
+      await until(async () => Object.keys(await sessionTokens()).length === 0, "the token to go");
+    });
   });
 
   it("stops at a pinned-key mismatch and pairs again only on request", async () => {
@@ -496,6 +842,7 @@ describe("BackgroundController", () => {
     app.vault = "unlocked";
     context.writes.error = new Error("QuotaExceededError");
     await expect(context.controller.calls.pair({})).rejects.toThrow("QuotaExceededError");
+    expect(await fakeBrowser.storage.session.get(null)).toEqual({});
     // No second `pair_commit`, which the now paired app refuses: the session ends.
     expect(app.requests.map((it) => it.type)).toEqual(["hello", "pair_commit", "pair_reveal"]);
     expect(context.status()).toEqual({ kind: "protocol_error" });
@@ -522,7 +869,9 @@ describe("BackgroundController", () => {
     context.host().status("app_unavailable");
     const app = context.host().ready();
     await context.waitFor("locked");
-    expect(app.requests.map((request) => request.type)).toEqual(["hello"]);
+    // From version 2 on, the run token of this run of the browser resumes the session, without a prompt.
+    const resumed = version >= RUN_TOKEN_VERSION ? ["hello", "authorize"] : ["hello"];
+    expect(app.requests.map((request) => request.type)).toEqual(resumed);
     expect(app.requests[0]).toMatchObject({ protocol: PROTOCOL_VERSIONS.max });
     expect(context.controller.supports("passkeys")).toBe(true);
   });
@@ -603,7 +952,7 @@ describe("BackgroundController", () => {
     await context.controller.calls.retry({});
     const app = context.host().ready();
     await context.waitFor("locked");
-    expect(app.requests.map((request) => request.type)).toEqual(["hello"]);
+    expect(app.requests.map((request) => request.type)).toEqual(["hello", "authorize"]);
     expect(await stored()).toEqual(identity);
   });
 
@@ -887,7 +1236,7 @@ describe("BackgroundController", () => {
     await expect(context.pages.calls.fill({ tabId: 1, handle: "h1", origin: LOGIN_ORIGIN })).resolves.toBeNull();
     // The content script of the top frame fills, with the tab's URL from the browser.
     expect(app.requests.filter((it) => it.type === "fill")).toMatchObject([
-      { handle: "h1", url: "https://login.example.com/sign-in?next=1" },
+      { handle: "h1", url: "https://login.example.com/sign-in?next=1", totp: true },
     ]);
     expect(context.fills).toEqual([[1, "https://login.example.com", { username: "ann", password: "secret" }]]);
     // The background copies: the popup may close while the app prompts.
@@ -895,6 +1244,9 @@ describe("BackgroundController", () => {
       context.controller.calls.copy_password({ tabId: 1, handle: "h1", origin: LOGIN_ORIGIN }),
     ).resolves.toBeNull();
     expect(context.copies).toEqual(["secret"]);
+    // A copy is no login fill: it asks for no one-time password.
+    expect(app.requests.at(-1)).toMatchObject({ type: "fill", handle: "h1" });
+    expect(app.requests.at(-1)).not.toHaveProperty("totp");
     await expect(
       context.controller.calls.copy_totp({ tabId: 1, handle: "h1", origin: LOGIN_ORIGIN }),
     ).rejects.toMatchObject({
@@ -1190,7 +1542,7 @@ describe("BackgroundController", () => {
       const older = setup({ capabilities });
       const app = older.host().ready();
       await older.waitFor("not_paired");
-      expect(app.requests[0]).toMatchObject({ type: "hello", capabilities: ["passkeys", "save"] });
+      expect(app.requests[0]).toMatchObject({ type: "hello", capabilities: ["passkeys", "save", "email_aliases"] });
       expect(older.controller.supports("passkeys"), capabilities.join()).toBe(false);
       expect(older.controller.supports("save"), capabilities.join()).toBe(capabilities.includes("save"));
     }
@@ -1312,6 +1664,29 @@ describe("BackgroundController", () => {
       });
       return { app, pairing };
     }
+
+    it("Safari: connects over WebSocket only, with an origin that survives a relaunch", async () => {
+      const context = setup({ safari: "0B5A3E3C-5D2E-4BFA-9C1E-1B2C3D4E5F60" });
+      expect(context.controller.transport).toBe("websocket");
+      expect(context.ports).toHaveLength(0);
+      // The native option changes nothing.
+      context.controller.setTransport("native");
+      expect(context.controller.transport).toBe("websocket");
+      expect(context.ports).toHaveLength(0);
+      await pair(context);
+      expect((await stored())!.webSocketPairing).toBeDefined();
+
+      // A relaunch: a new origin, the same pairing. The browser cleared the
+      // run token, so the user confirms the new run.
+      await fakeBrowser.storage.session.clear();
+      const relaunched = setup({ safari: "6E1F7A1B-2C3D-4E5F-8091-A2B3C4D5E6F7" });
+      relaunched.app.keys = context.app.keys;
+      for (const key of context.app.webSocketPairedKeys) relaunched.app.webSocketPairedKeys.add(key);
+      relaunched.agent().ready();
+      await relaunched.waitFor("unconfirmed");
+      await relaunched.controller.calls.confirm({});
+      expect(relaunched.status()).toEqual({ kind: "locked", unlocking: false });
+    });
 
     it("connects over the transport the options changed to before it started", async () => {
       // The change is newer than the startup read.
@@ -1467,6 +1842,12 @@ describe("BackgroundController", () => {
       await context.controller.calls.pair_confirm({});
       await expect(pairing).resolves.toBeNull();
       expect(context.status()).toEqual({ kind: "locked", unlocking: false });
+
+      app.vault = "unlocked";
+      app.authorized = false;
+      await expect(context.controller.request("generate", {})).rejects.toMatchObject({ code: "unauthorized" });
+      await context.controller.calls.confirm({});
+      expect(context.status().kind).toBe("unlocked");
     });
 
     it("fails the pairing when the app breaks the protocol before the user confirms", async () => {

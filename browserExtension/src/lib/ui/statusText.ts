@@ -1,8 +1,10 @@
 // The localized texts of the extension's statuses and call errors, shared by
-// the popup and the toolbar button's title.
+// the popup and the toolbar button's title; and the toolbar button's icon of
+// each status.
 import type { CallError, ExtensionStatus } from "../background/api";
 import { t, type I18nKey } from "../i18n";
 import type { FillRefusal } from "../page/messages";
+import type { ToolbarIcon } from "./toolbarIcons";
 
 const TITLES: Record<ExtensionStatus["kind"], I18nKey> = {
   starting: "loading",
@@ -19,6 +21,7 @@ const TITLES: Record<ExtensionStatus["kind"], I18nKey> = {
   wasm_unavailable: "browser_extension_wasm_unavailable_title",
   protocol_error: "browser_extension_error_disconnected",
   not_paired: "browser_extension_not_paired_title",
+  unconfirmed: "browser_extension_unconfirmed_title",
   pinned_key_mismatch: "browser_extension_key_mismatch_title",
   locked: "autofill_unlock_keyguard",
   unlocked: "browser_extension_name",
@@ -28,19 +31,34 @@ export function statusTitle(status: ExtensionStatus): string {
   return t(TITLES[status.kind]);
 }
 
-/** Statuses that need the user, marked on the toolbar button. */
-export function needsAttention(status: ExtensionStatus): boolean {
-  switch (status.kind) {
-    case "starting":
-    case "connecting":
-    case "app_unavailable":
-    case "websocket_unavailable":
-    case "locked":
-    case "unlocked":
-      return false;
-    default:
-      return true;
-  }
+/**
+ * The toolbar button's icon of each status. `null` keeps the icon shown:
+ * starting and connecting are short, and an icon of their own would flicker.
+ */
+const ICONS: Record<ExtensionStatus["kind"], ToolbarIcon | null> = {
+  starting: null,
+  connecting: null,
+  connector_missing: "problem",
+  app_unavailable: "off",
+  websocket_unavailable: "off",
+  integration_disabled: "off",
+  update_required: "problem",
+  extension_update_required: "problem",
+  app_update_required: "problem",
+  unverified_host: "security",
+  too_many_sessions: "problem",
+  wasm_unavailable: "problem",
+  protocol_error: "problem",
+  not_paired: "not_paired",
+  unconfirmed: "not_paired",
+  pinned_key_mismatch: "security",
+  locked: "locked",
+  unlocked: "ready",
+};
+
+/** The toolbar button's icon of [status], or `null` to keep the icon shown. */
+export function toolbarIcon(status: ExtensionStatus): ToolbarIcon | null {
+  return ICONS[status.kind];
 }
 
 /** The page refusals: each has its own text. */
@@ -61,6 +79,7 @@ const REFUSALS: Record<FillRefusal, I18nKey> = {
 };
 
 const ERRORS: Partial<Record<CallError, I18nKey>> = {
+  alias_failed: "browser_extension_alias_failure",
   ...REFUSALS,
   user_denied: "browser_extension_error_user_denied",
   approval_timeout: "browser_extension_error_approval_timeout",
@@ -70,6 +89,7 @@ const ERRORS: Partial<Record<CallError, I18nKey>> = {
   busy: "browser_extension_error_busy",
   disconnected: "browser_extension_error_disconnected",
   pairing_mismatch: "browser_extension_error_pairing_mismatch",
+  unauthorized: "browser_extension_error_unauthorized",
   unsupported_page: "browser_extension_page_unsupported_text",
 };
 

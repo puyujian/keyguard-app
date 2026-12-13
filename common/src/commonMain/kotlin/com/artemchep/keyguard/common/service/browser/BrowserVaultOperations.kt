@@ -32,12 +32,18 @@ import com.artemchep.keyguard.common.usecase.blocksSave
 import com.artemchep.keyguard.common.usecase.filterHiddenProfiles
 import com.artemchep.keyguard.common.util.ensureUrlScheme
 import com.artemchep.keyguard.common.util.parseHttpUrlHostOrNull
+import com.artemchep.keyguard.feature.browserextension.protocol.BrowserEmailAliasProvider
 import com.artemchep.keyguard.feature.browserextension.protocol.BrowserError
 import com.artemchep.keyguard.feature.browserextension.protocol.BrowserReply
+import com.artemchep.keyguard.feature.browserextension.protocol.BrowserRequestException
+import com.artemchep.keyguard.feature.browserextension.protocol.CreateEmailAliasRequest
+import com.artemchep.keyguard.feature.browserextension.protocol.CreateEmailAliasResponse
 import com.artemchep.keyguard.feature.browserextension.protocol.FillResponse
 import com.artemchep.keyguard.feature.browserextension.protocol.GenerateRequest
 import com.artemchep.keyguard.feature.browserextension.protocol.GenerateResponse
 import com.artemchep.keyguard.feature.browserextension.protocol.HandleRequest
+import com.artemchep.keyguard.feature.browserextension.protocol.ListEmailAliasProvidersRequest
+import com.artemchep.keyguard.feature.browserextension.protocol.ListEmailAliasProvidersResponse
 import com.artemchep.keyguard.feature.browserextension.protocol.NeverSaveRequest
 import com.artemchep.keyguard.feature.browserextension.protocol.SaveRequest
 import com.artemchep.keyguard.feature.browserextension.protocol.SearchItem
@@ -52,12 +58,12 @@ import com.artemchep.keyguard.feature.browserextension.protocol.browserOk
 import com.artemchep.keyguard.feature.generator.PasswordGeneratorConfigReader
 import com.artemchep.keyguard.util.webauthn.WebAuthnAllowedCredentialDescriptors
 import com.artemchep.keyguard.util.webauthn.canAnswer
+import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
-import kotlin.time.Clock
-import kotlin.time.Instant
 
 /**
  * The requests of one session that reach the vault, README section 5:
@@ -79,6 +85,8 @@ internal class BrowserVaultOperations(
     private val logRepository: LogRepository,
     private val session: () -> BrowserExtensionSession,
     private val pairing: () -> BrowserPairing?,
+    /** The run token of the session, which the approvals of the run belong to; `null` without one. */
+    private val runId: () -> String?,
     private val handles: BrowserHandles = BrowserHandles(cryptoGenerator),
 ) {
     /**
@@ -288,14 +296,25 @@ internal class BrowserVaultOperations(
         )
     }
 
-    /** The username and the password of the item of the handle, once the user approves. */
+    /**
+     * The username and the password of the item of the handle, once the user
+     * approves. Also its current one-time password, if the request asks for
+     * it and the user turned on auto-copy of one-time passwords.
+     */
     suspend fun fill(request: HandleRequest): BrowserReply =
-        release(request, CliAgentUsageHistoryRequestType.BROWSER_FILL, BrowserOperation::Fill) { _, cipher ->
+        release(request, CliAgentUsageHistoryRequestType.BROWSER_FILL, BrowserOperation::Fill) { dependencies, cipher ->
             val login = cipher.login
+            // A code that can't be generated is left out: it never fails the fill.
+            val totp = if (request.totp == true && dependencies.getAutofillCopyTotp().first()) {
+                currentTotpCode(dependencies, cipher)
+            } else {
+                null
+            }
             browserOk(
                 FillResponse(
                     username = login?.username?.takeIf { it.isNotEmpty() },
                     password = login?.password?.takeIf { it.isNotEmpty() },
+                    totp = totp,
                 ),
             )
         }
@@ -303,13 +322,58 @@ internal class BrowserVaultOperations(
     /** The current one-time password of the item of the handle, once the user approves. */
     suspend fun totp(request: HandleRequest): BrowserReply =
         release(request, CliAgentUsageHistoryRequestType.BROWSER_TOTP, BrowserOperation::Totp) { dependencies, cipher ->
-            val token = cipher.totpToken()
+            val code = currentTotpCode(dependencies, cipher)
                 ?: return@release BrowserReply.Error(BrowserError.INVALID_REQUEST)
-            val code = dependencies.getTotpCode(token)
-                .first()
-                .getOrNull()
-                ?: return@release BrowserReply.Error(BrowserError.INVALID_REQUEST)
-            browserOk(TotpResponse(code = code.code))
+            browserOk(TotpResponse(code = code))
+        }
+
+    /** The current time-based one-time password of [cipher], or `null` if it has none or it can't be generated. */
+    private suspend fun currentTotpCode(
+        dependencies: BrowserExtensionSessionDependencies,
+        cipher: DSecret,
+    ): String? {
+        val token = cipher.totpToken() ?: return null
+        return dependencies.getTotpCode(token)
+            .first()
+            .getOrNull()
+            ?.code
+    }
+
+    private suspend fun BrowserVault.requireAliasAccess(page: BrowserPage) {
+        if (dependencies.isBlocked(page)) throw BrowserRequestException(BrowserError.NOT_ALLOWED)
+        if (!vaultAccess.isCurrent(key)) throw BrowserRequestException(BrowserError.VAULT_LOCKED)
+    }
+
+    suspend fun listEmailAliasProviders(request: ListEmailAliasProvidersRequest): BrowserReply {
+        val page = BrowserPage.parse(request.url) ?: throw BrowserRequestException(BrowserError.INVALID_REQUEST)
+        val vault = vaultAccess.currentVault() ?: throw BrowserRequestException(BrowserError.VAULT_LOCKED)
+        vault.requireAliasAccess(page)
+        val providers = vault.dependencies.emailAliases
+            .providers(vault.key.session.id, page.origin, cryptoGenerator)
+            .map { (key, config) ->
+                BrowserEmailAliasProvider(handles.issue(key), key.name, config.emailRelay.name)
+            }
+        vault.requireAliasAccess(page)
+        return browserOk(ListEmailAliasProvidersResponse(providers))
+    }
+
+    suspend fun createEmailAlias(request: CreateEmailAliasRequest): BrowserReply =
+        recorded(CliAgentUsageHistoryRequestType.BROWSER_CREATE_EMAIL_ALIAS, request.privateWindow) { usage ->
+            val page = BrowserPage.parse(request.url)
+                ?: throw BrowserRequestException(BrowserError.INVALID_REQUEST)
+            usage.origin = page.origin
+            val vault = vaultAccess.currentVault()
+                ?: throw BrowserRequestException(BrowserError.VAULT_LOCKED)
+            val key = handles.resolve(request.handle) as? BrowserAliasProviderHandle
+                ?: throw BrowserRequestException(BrowserError.INVALID_REQUEST)
+            val aliases = vault.dependencies.emailAliases
+            val config = aliases.providers(vault.key.session.id, page.origin, cryptoGenerator, onlyId = key.id)[key]
+                ?: throw BrowserRequestException(BrowserError.INVALID_REQUEST)
+            vault.requireAliasAccess(page)
+            val alias = aliases.create(config, request.privateWindow == true)
+                ?: throw BrowserRequestException(BrowserError.NOT_ALLOWED)
+            vault.requireAliasAccess(page)
+            browserOk(CreateEmailAliasResponse(alias))
         }
 
     /** A new password with the user's generator settings. Works while the vault is locked. */
@@ -488,6 +552,7 @@ internal class BrowserVaultOperations(
      * item that isn't [matched] always asks, and offers to add the page to
      * it. A frame of another site's page always asks too.
      */
+    @Suppress("ReturnCount") // Each refusal has its own error code.
     private suspend fun approve(
         vault: BrowserVault,
         handle: BrowserItemHandle,
@@ -499,6 +564,8 @@ internal class BrowserVaultOperations(
     ): Either<BrowserError, BrowserApproval.Approved> {
         val pairing = pairing()
             ?: return BrowserError.UNPAIRED.left()
+        val runId = runId()
+            ?: return BrowserError.UNAUTHORIZED.left()
         val accountName = vault.dependencies.accountNames()[cipher.accountId]
         // What `AddUriCipher` writes; offered only for an item the user can edit.
         val addUri = "${page.scheme}://${page.host}"
@@ -508,7 +575,7 @@ internal class BrowserVaultOperations(
             ?.site(tldService)
             ?.takeIf { it != handle.site }
         val grant = BrowserGrant(
-            pairingId = pairing.id,
+            runId = runId,
             site = handle.site,
             accountId = handle.accountId,
             cipherId = handle.cipherId,
@@ -517,6 +584,7 @@ internal class BrowserVaultOperations(
             key = vault.key,
             session = session(),
             pairing = pairing,
+            runId = runId,
             grant = grant,
             reprompt = cipher.reprompt,
             matched = matched,

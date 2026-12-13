@@ -1522,6 +1522,15 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
             navigate(intent)
         },
     )
+    val keyPairMldsa44Ed25519FilterTip = GeneratorState.Filter.Tip(
+        text = translate(Res.string.generator_key_mldsa44_ed25519_note),
+        onHide = ::hideTip,
+        onLearnMore = {
+            val url = "https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/"
+            val intent = NavigationIntent.NavigateToBrowser(url)
+            navigate(intent)
+        },
+    )
 
     suspend fun createFilter(
         config: PasswordGeneratorConfigBuilder2.KeyPair,
@@ -1529,6 +1538,7 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
         val tip = when (config.config) {
             is KeyPairConfig.Rsa -> keyPairRsaFilterTip
             is KeyPairConfig.Ed25519 -> keyPairEd25519FilterTip
+            is KeyPairConfig.Mldsa44Ed25519 -> keyPairMldsa44Ed25519FilterTip
         }
 
         val items = mutableListOf<GeneratorState.Filter.Item>(
@@ -1554,7 +1564,9 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
                 )
             }
 
-            is KeyPairConfig.Ed25519 -> {
+            is KeyPairConfig.Ed25519,
+            is KeyPairConfig.Mldsa44Ed25519,
+                -> {
                 // Do nothing
             }
         }
@@ -1567,6 +1579,14 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
 
     val gpgKeyModernFilterTip = GeneratorState.Filter.Tip(
         text = translate(Res.string.generator_gpg_key_modern_note),
+        onHide = ::hideTip,
+    )
+    val gpgKeyMlDsa65MlKem768FilterTip = GeneratorState.Filter.Tip(
+        text = translate(
+            Res.string.generator_gpg_key_rfc9980_note,
+            "ML-DSA-65+Ed25519",
+            "ML-KEM-768+X25519",
+        ),
         onHide = ::hideTip,
     )
     val gpgKeyRsaFilterTip = GeneratorState.Filter.Tip(
@@ -1585,6 +1605,7 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
         val tip = when (config.config) {
             is GpgKeyConfig.Modern -> gpgKeyModernFilterTip
             is GpgKeyConfig.Rsa -> gpgKeyRsaFilterTip
+            is GpgKeyConfig.MlDsa65MlKem768 -> gpgKeyMlDsa65MlKem768FilterTip
         }
 
         val items = mutableListOf<GeneratorState.Filter.Item>(
@@ -1597,12 +1618,17 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
                     onSelect = gpgKeyTypeSink::value::set,
                 ),
             ),
-            GeneratorState.Filter.Item.Enum(
+        )
+        // The generated ML-DSA certificate must be v6 (RFC 9980 section 3.5).
+        if (config.config !is GpgKeyConfig.MlDsa65MlKem768) {
+            items += GeneratorState.Filter.Item.Enum(
                 key = "$PREFIX_GPG_KEY.version",
                 icon = Icons.Outlined.KeyguardGpgKey,
                 title = translate(Res.string.gpg_key_version_title),
                 model = gpgKeyVersionFilterItem(config.config.version),
-            ),
+            )
+        }
+        items += listOf(
             GeneratorState.Filter.Item.Enum(
                 key = "$PREFIX_GPG_KEY.expiry",
                 icon = Icons.Outlined.CalendarMonth,
@@ -1631,7 +1657,9 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
             ),
         )
         when (val cfg = config.config) {
-            is GpgKeyConfig.Modern -> {
+            is GpgKeyConfig.Modern,
+            is GpgKeyConfig.MlDsa65MlKem768,
+                -> {
                 // Do nothing
             }
 
@@ -1898,6 +1926,7 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
                                 }
 
                             KeyPair.Type.ED25519 -> KeyPairConfig.Ed25519
+                            KeyPair.Type.MLDSA44_ED25519 -> KeyPairConfig.Mldsa44Ed25519
                         }
                         val model = PasswordGeneratorConfigBuilder2.KeyPair(
                             config = config,
@@ -1910,8 +1939,10 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
                         type to GpgKeyVersion.getOrDefault(version)
                     }
                     .flatMapLatest { (gpgKeyType, version) ->
-                        when (GpgKeyConfig.Type.getOrDefault(gpgKeyType)) {
-                            GpgKeyConfig.Type.MODERN -> combine(
+                        when (val type = GpgKeyConfig.Type.getOrDefault(gpgKeyType)) {
+                            GpgKeyConfig.Type.MODERN,
+                            GpgKeyConfig.Type.ML_DSA_65_ML_KEM_768,
+                            -> combine(
                                 gpgKeyNameHandle.sink,
                                 gpgKeyEmailHandle.sink,
                                 gpgKeyExpiryOptionSink,
@@ -1921,15 +1952,24 @@ suspend fun RememberStateFlowScope.generatorStateProducer(
                                     name = name.text,
                                     email = email.text,
                                 )
-                                PasswordGeneratorConfigBuilder2.GpgKey(
-                                    config = GpgKeyConfig.Modern(
+                                val expiry = gpgKeyExpiry(
+                                    rawOption = rawExpiryOption,
+                                    rawCustomDate = rawCustomExpiryDate,
+                                )
+                                val config = if (type == GpgKeyConfig.Type.ML_DSA_65_ML_KEM_768) {
+                                    GpgKeyConfig.MlDsa65MlKem768(
+                                        userId = userId,
+                                        expiry = expiry,
+                                    )
+                                } else {
+                                    GpgKeyConfig.Modern(
                                         userId = userId,
                                         version = version,
-                                        expiry = gpgKeyExpiry(
-                                            rawOption = rawExpiryOption,
-                                            rawCustomDate = rawCustomExpiryDate,
-                                        ),
-                                    ),
+                                        expiry = expiry,
+                                    )
+                                }
+                                PasswordGeneratorConfigBuilder2.GpgKey(
+                                    config = config,
                                     name = name.text,
                                     email = email.text,
                                 )

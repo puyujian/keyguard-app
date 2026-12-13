@@ -53,10 +53,30 @@ data class PairRevealRequest(
     val nonce: String,
 )
 
-/** The response to `pair_reveal` and `unlock`. */
+/** The response to `unlock` and `authorize`. */
 @Serializable
 data class VaultResponse(
     val vault: BrowserVaultState,
+)
+
+/** The response to `pair_reveal` and `authorize_reveal`: the session holds the new run token from then on. */
+@Serializable
+data class AuthorizedResponse(
+    val vault: BrowserVaultState,
+    /** Base64 of the 32-byte run token of the browser's run. */
+    val token: String,
+)
+
+@Serializable
+data class AuthorizeCommitRequest(
+    /** Base64 of the 32-byte commitment to the extension's nonce. */
+    val commit: String,
+)
+
+@Serializable
+data class AuthorizeRequest(
+    /** Base64 of the 32-byte run token. */
+    val token: String,
 )
 
 @Serializable
@@ -178,12 +198,23 @@ data class HandleRequest(
     /** As for [SuggestRequest.privateWindow]. */
     @SerialName("private_window")
     val privateWindow: Boolean? = null,
+    /**
+     * `fill` only: `true` asks for the item's current one-time password too,
+     * see [FillResponse.totp]. The `totp` request ignores it.
+     */
+    val totp: Boolean? = null,
 )
 
 @Serializable
 data class FillResponse(
     val username: String? = null,
     val password: String? = null,
+    /**
+     * The item's current one-time password, when the request asks for it, see
+     * [HandleRequest.totp], the item has a time-based one-time password and
+     * the user turned on auto-copy of one-time passwords; absent otherwise.
+     */
+    val totp: String? = null,
 )
 
 @Serializable
@@ -202,6 +233,38 @@ data class GenerateRequest(
 @Serializable
 data class GenerateResponse(
     val password: String,
+)
+
+@Serializable
+data class ListEmailAliasProvidersRequest(
+    val url: String,
+    @SerialName("private_window")
+    val privateWindow: Boolean? = null,
+)
+
+@Serializable
+data class BrowserEmailAliasProvider(
+    val handle: String,
+    val name: String,
+    val service: String,
+)
+
+@Serializable
+data class ListEmailAliasProvidersResponse(
+    val providers: List<BrowserEmailAliasProvider>,
+)
+
+@Serializable
+data class CreateEmailAliasRequest(
+    val url: String,
+    val handle: String,
+    @SerialName("private_window")
+    val privateWindow: Boolean? = null,
+)
+
+@Serializable
+data class CreateEmailAliasResponse(
+    val alias: String,
 )
 
 @Serializable

@@ -1,5 +1,6 @@
 package com.artemchep.keyguard.provider.keyguard.transport
 
+import com.artemchep.keyguard.common.io.closeQuietly
 import com.artemchep.keyguard.feature.p2psync.transport.ByteStream
 import com.artemchep.keyguard.feature.p2psync.transport.NOISE_HANDSHAKE_TIMEOUT_MS
 import com.artemchep.keyguard.nativecrypto.NativeCrypto
@@ -58,7 +59,7 @@ class NoiseByteStream private constructor(
          * failure, or after [timeoutMs], closes [stream] and throws.
          *
          * @param remotePublicKey the peer's static key, required for [NoiseSuite.KK_HFS].
-         * @param psk the pre-shared key, required for [NoiseSuite.XX_PSK3].
+         * @param psk the pre-shared key, required for [NoiseSuite.XX_PSK3] and [NoiseSuite.XX_HFS_PSK3].
          *   [NoiseSuite.XX] takes neither key: it checks the peer with [pinnedRemoteStatic].
          * @param pinnedRemoteStatic the static key the peer must have, such as the one of a
          *   pairing code: checked as soon as the peer sends its key. An initiator checks it
@@ -157,6 +158,13 @@ class NoiseByteStream private constructor(
                 prologue = prologue,
             )
 
+            NativeNoisePattern.XX_HFS_PSK3 -> NativeCrypto.noise.xxHfsPsk3(
+                initiator = initiator,
+                localPrivateKey = localPrivateKey,
+                psk = requireNotNull(psk) { "XXhfs+psk3 needs a pre-shared key" },
+                prologue = prologue,
+            )
+
             NativeNoisePattern.KK_HFS -> NativeCrypto.noise.kkHfs(
                 initiator = initiator,
                 localPrivateKey = localPrivateKey,
@@ -224,9 +232,10 @@ class NoiseByteStream private constructor(
 
     override suspend fun read(): ByteArray? = readLock.withLock {
         val message = inner.read() ?: return@withLock null
-        // A failed decrypt ends the Noise session, so it ends the stream too.
+        // A failed decrypt ends the Noise session, so it ends the stream too, also where the
+        // connection fails to close: the Noise session is let go all the same.
         decryptOrNull(message) ?: run {
-            close()
+            closeQuietly { close() }
             null
         }
     }
@@ -245,8 +254,12 @@ class NoiseByteStream private constructor(
 
     override suspend fun close() {
         withContext(NonCancellable) {
-            inner.close()
-            withContext(Dispatchers.IO) { transport.close() }
+            try {
+                inner.close()
+            } finally {
+                // Released even if the connection fails to close, which still reaches the caller.
+                withContext(Dispatchers.IO) { transport.close() }
+            }
         }
     }
 
@@ -296,6 +309,12 @@ enum class NoiseSuite(
      * with the prologue of `browserExtension/protocol/README.md`.
      */
     XX(id = 3, pattern = NativeNoisePattern.XX),
+
+    /**
+     * The pairings of native accounts: `Noise_XXhfs+psk3_25519+Kyber1024_ChaChaPoly_SHA256`,
+     * [XX_PSK3] with ML-KEM-1024 (native accounts format, choice F34).
+     */
+    XX_HFS_PSK3(id = 4, pattern = NativeNoisePattern.XX_HFS_PSK3),
 }
 
 /** The initiator of a handshake named another suite than the one the responder takes. */

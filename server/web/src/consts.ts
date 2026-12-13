@@ -65,6 +65,12 @@ const DOC_PLATFORM_LABELS: Record<DocPlatformId, string> = {
 
 export const DOC_PLATFORMS = DOC_PLATFORM_IDS.map((id) => ({ id, label: DOC_PLATFORM_LABELS[id] }));
 
+// The platforms' names in display order, joined as prose: "Linux, macOS and Windows".
+export function joinPlatformNames(ids: readonly string[]): string {
+  const names = DOC_PLATFORMS.filter((platform) => ids.includes(platform.id)).map((platform) => platform.label);
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
 // What `platforms: all` means: every shipped phone and desktop platform. Wear OS
 // has a limited feature set, so pages list it explicitly.
 export const ALL_PLATFORMS_EXPANSION: readonly DocPlatformId[] = ['android', 'linux', 'macos', 'windows'];
@@ -83,9 +89,10 @@ export const DOC_SUBSECTIONS: Record<string, string> = {
 export const REPO_URL = 'https://github.com/AChep/keyguard-app';
 export const RELEASES_URL = 'https://github.com/AChep/keyguard-app/releases/latest';
 
-// Download options per platform, in the docs platform order. Each option is one
-// row in the platform's dialog. `description` says what sets it apart, in one
-// short line, and may hold Markdown links: [text](/docs/…/).
+// Download options per platform, in the docs platform order, then the browser
+// extension. Each option is one row in the platform's dialog. `description`
+// says what sets it apart, in one short line, and may hold Markdown links:
+// [text](/docs/…/).
 export interface DownloadOption {
   name: string;
   description?: string;
@@ -98,12 +105,12 @@ export interface DownloadOption {
 }
 export interface DownloadPlatform {
   // Also the dialog id, so `/download/#linux` opens it.
-  id: Exclude<DocPlatformId, 'ios'>;
+  id: Exclude<DocPlatformId, 'ios'> | 'browser';
   name: string;
   // Requirements or architectures, under the name in the dialog.
   subtitle: string;
-  // Spans half of the row instead of a third.
-  wide?: boolean;
+  // The part of the row the card spans, from `sm` up; a third by default.
+  span?: 'half' | 'full';
   options: DownloadOption[];
 }
 
@@ -114,7 +121,7 @@ export const PLATFORMS: DownloadPlatform[] = [
     id: 'android',
     name: 'Android',
     subtitle: 'Android 8.0 or later',
-    wide: true,
+    span: 'half',
     options: [
       {
         name: 'Google Play',
@@ -135,7 +142,7 @@ export const PLATFORMS: DownloadPlatform[] = [
     id: 'wear-os',
     name: 'Wear OS',
     subtitle: 'Wear OS 3 or later',
-    wide: true,
+    span: 'half',
     options: [
       {
         name: 'Google Play',
@@ -212,6 +219,32 @@ export const PLATFORMS: DownloadPlatform[] = [
       {
         name: 'MSI',
         href: RELEASES_URL,
+      },
+    ],
+  },
+  {
+    id: 'browser',
+    name: 'Browser extension',
+    subtitle: 'Needs the desktop app',
+    span: 'full',
+    options: [
+      {
+        name: 'Chrome Web Store',
+        description: 'Also for Brave, Vivaldi and other Chromium browsers.',
+        href: 'https://chromewebstore.google.com/detail/pbgoonibllaljhcpadklliddccmhdehh',
+      },
+      {
+        name: 'Microsoft Edge Add-ons',
+        href: 'https://microsoftedge.microsoft.com/addons/detail/jmiinenokkmkljkgaahelgacgkjemebb',
+      },
+      {
+        name: 'Firefox Add-ons',
+        description: 'Also for LibreWolf, Waterfox, Zen Browser and Floorp.',
+        href: 'https://addons.mozilla.org/firefox/addon/browser@keyguard.dev/',
+      },
+      {
+        name: 'Safari',
+        description: 'Comes with the [macOS app](#macos).',
       },
     ],
   },

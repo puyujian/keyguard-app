@@ -101,7 +101,11 @@ class BrowserProtocolFixturesTest {
         // Answered with no fields.
         BrowserRequestType.CANCEL -> read<CancelRequest>(request) to BrowserReply.Ok(NO_FIELDS)
         BrowserRequestType.PAIR_COMMIT -> read<PairCommitRequest>(request) to write<PairCommitResponse>(response)
-        BrowserRequestType.PAIR_REVEAL -> read<PairRevealRequest>(request) to write<VaultResponse>(response)
+        BrowserRequestType.PAIR_REVEAL -> read<PairRevealRequest>(request) to write<AuthorizedResponse>(response)
+        BrowserRequestType.AUTHORIZE_COMMIT ->
+            read<AuthorizeCommitRequest>(request) to write<PairCommitResponse>(response)
+        BrowserRequestType.AUTHORIZE_REVEAL -> read<PairRevealRequest>(request) to write<AuthorizedResponse>(response)
+        BrowserRequestType.AUTHORIZE -> read<AuthorizeRequest>(request) to write<VaultResponse>(response)
         // Takes no fields.
         BrowserRequestType.UNLOCK -> NO_FIELDS to write<VaultResponse>(response)
 
@@ -111,6 +115,10 @@ class BrowserProtocolFixturesTest {
         BrowserRequestType.TOTP -> read<HandleRequest>(request) to write<TotpResponse>(response)
         BrowserRequestType.GENERATE -> read<GenerateRequest>(request) to write<GenerateResponse>(response)
         // Answered with no fields.
+        BrowserRequestType.LIST_EMAIL_ALIAS_PROVIDERS ->
+            read<ListEmailAliasProvidersRequest>(request) to write<ListEmailAliasProvidersResponse>(response)
+        BrowserRequestType.CREATE_EMAIL_ALIAS ->
+            read<CreateEmailAliasRequest>(request) to write<CreateEmailAliasResponse>(response)
         BrowserRequestType.SAVE -> read<SaveRequest>(request) to BrowserReply.Ok(NO_FIELDS)
         BrowserRequestType.NEVER_SAVE -> read<NeverSaveRequest>(request) to BrowserReply.Ok(NO_FIELDS)
         BrowserRequestType.PASSKEY_GET -> read<PasskeyGetRequest>(request) to write<PasskeyResponse>(response)

@@ -1,6 +1,6 @@
 ---
 title: Browser extension
-description: "Fill logins, one-time passwords and passkeys from the Keyguard desktop app in Chrome, Edge, Firefox and other browsers."
+description: "Fill logins, one-time passwords and passkeys from the Keyguard desktop app in Chrome, Edge, Firefox, Safari and other browsers."
 section: autofill
 type: feature
 order: 70
@@ -12,7 +12,7 @@ The Keyguard extension fills logins, one-time passwords and passkeys in your
 browser from the Keyguard desktop app. A connector bundled with Keyguard
 relays the extension's end-to-end encrypted traffic to the running app.
 
-A paired browser gets matching logins and their secrets while the vault is
+A paired and confirmed browser gets matching logins and their secrets while the vault is
 unlocked. Keyguard still asks for items with **Auth re-prompt**, logins that
 don't match the site, and fills in another site's frame.
 [Agent approvals](/docs/agent-approvals/#approval-window) covers how to make
@@ -20,12 +20,13 @@ Keyguard ask.
 
 ### Before you begin
 
-- Keyguard running on desktop, from a build that supports the extension. See
+- A running Keyguard desktop build that supports the extension. See
   [Limitations](#limitations).
 - Google Chrome, Chromium, Microsoft Edge, Brave, Brave Origin or Vivaldi,
   based on Chromium 130 or later; or Firefox, LibreWolf, Waterfox, Zen Browser
   or Floorp, based on Firefox 140 or later. The Beta, Dev, Canary and Nightly
   channels of Chrome, Edge and Brave work too.
+- Safari 18.4 or later, on macOS.
 
 ## Set up the extension
 
@@ -33,7 +34,7 @@ Keyguard ask.
 2. While **Enable browser extension** is on, the default, Keyguard installs
    a connector for each browser found, or for every supported browser on
    Windows.
-3. Install the Keyguard extension from the store link on this screen.
+3. Install the Keyguard extension from the [Download](/download/#browser) page.
 4. In the browser, select the Keyguard icon in the toolbar, then select
    **Pair**. The popup shows a 6-digit code.
 5. Compare it with the code in Keyguard's **Pair a browser** prompt. If the
@@ -44,8 +45,16 @@ Keyguard ask.
 Pairing needs an unlocked vault. After you reset or replace the vault, pair
 each browser again.
 
-### Flatpak
+After the browser or Keyguard restarts, the popup shows **Confirm this
+browser**. Select **Confirm**, then approve Keyguard's **Confirm a browser**
+prompt if it shows the same code. You can confirm a paired browser while
+the vault is locked. Remembered approvals start over.
 
+Update the extension first. It works with the previous desktop app using the
+existing pairing. Once both are updated, confirm the browser once to keep using
+that pairing. If you update Keyguard first, update the extension to reconnect.
+
+:::platform[Flatpak]{linux #flatpak}
 Inside Flatpak, Keyguard finds a browser only if its connector folder exists
 on the host. For Firefox, that's `~/.mozilla/native-messaging-hosts`; for
 other browsers, `NativeMessagingHosts` in their `~/.config` folder, such as
@@ -55,8 +64,20 @@ in `~/.var/app/<app ID>`, such as
 add a browser, create its folder, then restart Keyguard. LibreWolf, Waterfox,
 Zen Browser and Floorp use Firefox's folder and show as Firefox.
 
-The sandbox hides the connector's process from Keyguard. Prompts show
-"Unverified connector: Keyguard couldn’t check the program that connected."
+Prompts show "Unverified connector: Keyguard couldn’t check the program that
+connected." because the sandbox hides the connector's process.
+:::
+
+:::platform[Safari]{macos #safari}
+1. In Safari, open **Settings > Extensions**, then turn on **Keyguard**.
+2. In Keyguard, while **Enable browser extension** is on, turn on
+   **Connect over WebSocket**. Safari needs no connector.
+3. Select **Pair over WebSocket**, then pair within 5 minutes as in steps 4–7,
+   selecting **Keyguard shows this code** in the popup before you approve.
+4. Optional: in Safari, open **Settings > AutoFill**, then turn off
+   **User names and passwords**. Safari's own AutoFill list otherwise opens
+   over Keyguard's menu.
+:::
 
 ## Fill a login
 
@@ -67,16 +88,15 @@ The sandbox hides the connector's process from Keyguard. Prompts show
 
 ![The inline menu under an email field, with the selected login's details beside it](../../assets/screenshots/browser-extension-inline-menu.png)
 
-You can also select a login in the popup, then **Fill**. Or press
-Ctrl+Shift+L (Cmd+Shift+L on macOS). The browser's shortcut settings change
-the key.
+In the popup, select a login, then **Fill**. Or press Ctrl+Shift+L
+(Cmd+Shift+L on macOS). Browser shortcut settings change it.
 
 ![The popup with the site's logins, the selected login's details and its actions](../../assets/screenshots/browser-extension-popup.png)
 
-Matching logins come first, then **Suggested** ones, whose name or username
-looks like the site. **Last used** marks the login filled in this tab and
-origin within 5 minutes, or else on this device. The shortcut fills it,
-preferring matches.
+Matches come first, then **Suggested** logins whose name or username looks
+like the site. **Last used** marks the login filled in this tab and
+origin within 5 minutes, else on this device. The shortcut fills a match,
+**Last used** first, else opens the inline menu.
 
 Logins match as in [URL matching](/docs/url-matching/); on an `http` page,
 only `http://` URLs match. Sites in [Blocked URIs](/docs/blocked-uris/) get
@@ -85,6 +105,12 @@ step** fills on its own. The extension skips hidden or transparent fields.
 
 If the vault is locked, select **Unlock** in the popup, or
 **Unlock Keyguard** in the inline menu.
+
+Set up an email alias provider in the [Generator](/docs/generator/#email-aliases).
+On an HTTPS sign-up form, select **Create email alias** in an empty email field.
+For 5 minutes in the same tab and origin, select **Use this alias again**
+to confirm it. For other forms, select **Create email alias** in the
+toolbar popup.
 
 ## Fill a one-time password
 
@@ -125,11 +151,6 @@ browser with its last use; an open connection shows **Connected**.
 Select a browser, then select **Rename** or **Remove**. A removed browser
 disconnects and must pair again.
 
-## Install connectors from the command line
-
-[Browser connectors](/docs/cli/#browser-connectors) lists the `keyguard`
-commands that install the same connectors.
-
 ## Review request history
 
 In **Settings > Autofill > Browser extension**, select **Request log**. It
@@ -147,7 +168,7 @@ Open these in the extension's options page.
 | **Sign in after filling** | Selects the sign-in or next button after a login fill | Off |
 | **Ask to save data** | Offers to save a login after you sign in or sign up | On |
 | **Turn off browser password saving** | Stops the browser from offering to save passwords, with the `privacy` permission | Off |
-| **Passkeys support** | Lets Keyguard answer the passkey requests of websites | On |
+| **Passkeys support** | Lets Keyguard answer websites' passkey requests | On |
 | **Connection** | **Browser connector** or **WebSocket** | Browser connector |
 
 ## Connector statuses
@@ -161,8 +182,8 @@ Each browser under **Browser connectors** has a switch and shows one of these.
 | **Needs repair** | The connector points at another copy of Keyguard, or differs from the one Keyguard writes. | Follow the error under the list, then select **Retry**. |
 
 While **Enable browser extension** is on, Keyguard repairs connectors at
-startup and when you open its settings, skipping browsers you turned off and
-files it didn't write.
+startup and in its settings. It skips browsers you turned off and files it
+didn't write.
 
 Browsers that read one connector share a switch, such as Chrome and Brave on
 macOS. On Windows, one switch covers every browser.
@@ -189,8 +210,8 @@ When the extension can't use Keyguard, the popup shows one of these.
 | --- | --- |
 | Mac App Store, native macOS app | No browser extension. Use the DMG build. |
 | Microsoft Store, MSIX | Keep the `keyguard-browser-host.exe` app execution alias on. |
-| Linux | Snap browsers, such as Firefox on Ubuntu, can't start the connector. Use WebSocket: turn on **Connect over WebSocket** in Keyguard, set the extension's **Connection** to **WebSocket**, select **Pair over WebSocket** in Keyguard, then pair within 5 minutes. |
-| macOS | No Safari extension |
+| Linux | Snap browsers can't start the connector. Turn on **Connect over WebSocket**, set the extension's **Connection** to **WebSocket**, then pair as in the Safari steps of [Set up the extension](#set-up-the-extension). |
+| Safari | No **Connection** or **Turn off browser password saving** option. |
 
 ## Troubleshooting
 

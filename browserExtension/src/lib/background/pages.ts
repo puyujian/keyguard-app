@@ -18,9 +18,10 @@
 //   password step of a sign-in one of those started, see
 //   [PageController.passwordStep]. Save and Never of the save bar, and the
 //   copies of the card beside the menu, take the same checks.
-// - The card's copies go to the clipboard from here ([PageDeps.copyText]):
-//   neither the card's page nor the content script gets the value. A linked
-//   URI, which the card shows, goes the same way, after the same checks.
+// - The card's copies, and a login fill's one-time password, go to the
+//   clipboard from here ([PageDeps.copyText]): neither the card's page nor
+//   the content script gets the value. A linked URI, which the card shows,
+//   goes the same way, after the same checks.
 // - What the background remembers of a page, as the login filled last on a
 //   tab, is kept by the page's exact origin.
 // - A request for a page in a private window says so (`private_window`): the
@@ -62,6 +63,7 @@ import {
   type ContentRequest,
   type DocumentCommand,
   type FieldRole,
+  type FillCommand,
   type FillTarget,
   type FrameCheck,
   type GuardedPopup,
@@ -76,6 +78,7 @@ import {
   type SaveBarRequest,
   type SaveCandidate,
 } from "../page/messages";
+import { EmailAliases } from "./aliases";
 import type { CallHandlers, ExtensionStatus, PageCallMethod, PageSearch, PageSuggestions } from "./api";
 import { CallFailure, callErrorOf } from "./calls";
 import {
@@ -173,11 +176,12 @@ export interface PageDeps {
    */
   tabs: TabWatch;
   /**
-   * `action.openPopup()`. Firefox before 149 opens it only while it handles
-   * the user's input: call it before anything awaits.
+   * `action.openPopup()`, in window [windowId] or else the current one.
+   * Firefox before 149 opens it only while it handles the user's input: call
+   * it before anything awaits, or else as a best effort.
    */
-  openPopup(): Promise<void>;
-  /** Writes [text] to the clipboard, for a copy of the card beside the menu, see ./clipboard.ts. */
+  openPopup(windowId?: number): Promise<void>;
+  /** Writes [text] to the clipboard, for a copy of the card beside the menu or a login fill's one-time password, see ./clipboard.ts. */
   copyText(text: string): Promise<void>;
   /** Whether `tabs.sendMessage` takes a `documentId`: Chromium does, Firefox doesn't. */
   documentIds: boolean;
@@ -231,6 +235,7 @@ type IssuedToken = TokenKind & TokenFields & { issuedAt: number };
 type TokenOf<K extends IssuedToken["kind"]> = Extract<IssuedToken, { kind: K }>;
 
 interface TokenFields {
+  aliasTarget?: string;
   frame: FrameRef;
   role: FieldRole | null;
   /** The field has the `webauthn` autocomplete token. */
@@ -288,6 +293,7 @@ export interface EmbeddedSession {
 
 /** An inline menu, from its bind until it closes. */
 export interface MenuSession extends EmbeddedSession {
+  aliasTarget?: string;
   kind: "menu";
   frame: FrameRef;
   role: FieldRole;
@@ -434,6 +440,7 @@ export class PageController {
   private readonly tokens = new Map<string, IssuedToken>();
   private readonly menus = new Set<MenuSession>();
   private readonly saveBars = new Set<SaveBarSession>();
+  private readonly aliases: EmailAliases;
   private readonly fills = new Map<number, FillMemory>();
   private readonly listed = new Map<number, Listed>();
   private readonly saves = new Map<number, PendingSave>();
@@ -444,6 +451,8 @@ export class PageController {
   private searching: AbortController | null = null;
   /** The last [PendingSave.offer]. */
   private offers = 0;
+  /** The copies of [copyTotp] in flight, which a reload would cut. */
+  private copying = 0;
   private readonly now: () => number;
   private readonly randomToken: () => string;
   /** The cards beside the menus. */
@@ -451,6 +460,22 @@ export class PageController {
 
   /** The popup's calls about a tab's page, see ./api.ts. */
   readonly calls: Pick<CallHandlers, PageCallMethod> = {
+    alias_options: async ({ tabId, origin }) => {
+      const { url, incognito } = await this.popupPage(tabId, origin);
+      return this.aliases.options(tabId, url, incognito);
+    },
+    create_alias: async ({ tabId, origin, handle }) => {
+      const { url, incognito } = await this.popupPage(tabId, origin);
+      const alias = await this.aliases.create(tabId, url, handle, incognito);
+      await this.popupPage(tabId, origin);
+      const recent = this.aliases.get(tabId, origin);
+      if (recent?.alias !== alias) throw new CallFailure("origin");
+      const copied = await this.deps.copyText(alias).then(
+        () => true,
+        () => false,
+      );
+      return { ...recent, copied };
+    },
     suggest: ({ tabId }) => this.suggest(tabId),
     search: ({ tabId, query }) => this.search(tabId, query),
     fill: ({ tabId, handle, origin }) => this.fillPopup(tabId, handle, origin),
@@ -492,6 +517,7 @@ export class PageController {
 
   constructor(private readonly deps: PageDeps) {
     this.now = deps.now ?? Date.now;
+    this.aliases = new EmailAliases(deps.app, deps.tabs, this.now);
     this.randomToken = deps.randomToken ?? randomToken;
     this.details = new MenuDetailsController({
       post: (port, event) => this.post(port, event),
@@ -510,12 +536,13 @@ export class PageController {
   /**
    * Whether the user is in the middle of something here, which a reload of
    * the extension would cut: an inline menu or a save bar open or about to
-   * bind, a save offered, a probe, or a fill or list of the shortcut or the
-   * popup.
+   * bind, a save offered, a probe, a fill or list of the shortcut or the
+   * popup, or the copy of a one-time password after a fill.
    */
   get busy(): boolean {
     const now = this.now();
     return (
+      this.copying > 0 ||
       this.menus.size > 0 ||
       this.saveBars.size > 0 ||
       this.saves.size > 0 ||
@@ -573,8 +600,21 @@ export class PageController {
         const link = this.details.newLink();
         const children = newChildPages();
         const { role, webauthn } = request;
+        const aliasTarget =
+          frame.frameId === 0 && frame.origin.startsWith("https://") && (role === "username" || role === "email")
+            ? request.aliasTarget
+            : undefined;
         return {
-          token: this.issue({ kind: "menu", frame: page, role, webauthn, prefetch, link, children }),
+          token: this.issue({
+            kind: "menu",
+            frame: page,
+            role,
+            webauthn,
+            ...(aliasTarget ? { aliasTarget } : {}),
+            prefetch,
+            link,
+            children,
+          }),
           details: this.issue({ kind: "menu_details", frame: page, role: null, link, parent: children }),
         };
       }
@@ -733,6 +773,7 @@ export class PageController {
 
   /** The app's status changed: menus show the new state, and those still binding ask again for another session or state. */
   statusChanged(): void {
+    this.aliases.reset();
     const { snapshot, sessionId } = this.deps.app;
     for (const issued of this.tokens.values()) {
       if (snapshot.kind !== "unlocked" || issued.prefetch?.sessionId !== sessionId) this.dropPrefetch(issued);
@@ -820,6 +861,7 @@ export class PageController {
       port,
       frame: issued.frame,
       role: issued.role ?? "username",
+      ...(issued.aliasTarget ? { aliasTarget: issued.aliasTarget } : {}),
       webauthn: issued.webauthn === true,
       items: new Map(),
       shown: { kind: "loading" },
@@ -907,7 +949,12 @@ export class PageController {
     }
     const keys = await passkeys;
     if (!latest()) return;
-    const matches = menu.role === "otp" ? response.items.filter((item) => item.has_totp) : response.items;
+    const matches =
+      menu.role === "email"
+        ? []
+        : menu.role === "otp"
+          ? response.items.filter((item) => item.has_totp)
+          : response.items;
     const { items, last } = isSignInRole(menu.role)
       ? this.lastFirst(menu.frame.tabId, menu.frame.url, matches)
       : { items: matches, last: null };
@@ -927,6 +974,15 @@ export class PageController {
       icon,
       create: this.canCreate(response),
     });
+    if (menu.aliasTarget && this.deps.app.supports("email_aliases")) {
+      const frame = menu.frame;
+      const aliases = await this.aliases
+        .options(frame.tabId, new URL(frame.url), frame.privateWindow, menu.abort.signal)
+        .catch(() => null);
+      if (latest() && aliases && (aliases.providers.length || aliases.recent) && menu.shown.kind === "items") {
+        this.showMenu(menu, { ...menu.shown, aliases });
+      }
+    }
   }
 
   /** Starts the requests of a menu refresh for [frame]: the logins, the passkeys and the site's icon, at once. */
@@ -1017,6 +1073,47 @@ export class PageController {
           this.end(menu, { notify: true });
         });
       }
+      case "create_alias":
+      case "reuse_alias": {
+        const target = menu.aliasTarget;
+        const options = menu.shown.kind === "items" ? menu.shown.aliases : undefined;
+        if (
+          !target ||
+          !options ||
+          (request.kind === "create_alias" && !options.providers.some((it) => it.handle === request.handle))
+        ) {
+          return this.post(menu.port, { kind: "error", error: "invalid_request" });
+        }
+        return this.act(menu, async (signal) => {
+          const current = async () =>
+            !signal.aborted &&
+            (await this.deps.tab(frame.tabId)).active === true &&
+            (await this.guardMenu(menu, "menu", target)) &&
+            !signal.aborted &&
+            menu.frame === frame;
+          if (!(await current())) return;
+          const url = new URL(frame.url);
+          const alias =
+            request.kind === "create_alias"
+              ? await this.aliases.create(frame.tabId, url, request.handle, frame.privateWindow)
+              : (await this.aliases.options(frame.tabId, url, frame.privateWindow, signal)).recent?.alias;
+          if (request.kind === "reuse_alias" && alias !== options.recent?.alias) {
+            void this.refreshMenu(menu);
+            return;
+          }
+          if (!alias || !(await current()) || this.aliases.get(frame.tabId, frame.origin)?.alias !== alias) {
+            if (!signal.aborted) void this.refreshMenu(menu);
+            return;
+          }
+          await this.fill(frame, {
+            kind: "fill_email_alias",
+            target: "menu",
+            aliasTarget: target,
+            url: frame.url,
+            alias,
+          });
+        });
+      }
       case "generate":
         if (menu.role !== "new-password") return this.post(menu.port, { kind: "error", error: "invalid_request" });
         return this.act(menu, async (signal) => {
@@ -1100,10 +1197,10 @@ export class PageController {
    * content script reads it: an about:blank or srcdoc frame, whose own URL
    * isn't the page's, keeps [frame]'s.
    */
-  private async guard(frame: FrameRef, popup: GuardedPopup = "menu"): Promise<string> {
+  private async guard(frame: FrameRef, popup: GuardedPopup = "menu", aliasTarget?: string): Promise<string> {
     let answer: unknown;
     try {
-      answer = await this.send(frame, { kind: "guard", popup });
+      answer = await this.send(frame, { kind: "guard", popup, ...(aliasTarget ? { aliasTarget } : {}) });
     } catch {
       // The frame navigated or closed since, as for [fill].
       throw new CallFailure("origin");
@@ -1154,8 +1251,8 @@ export class PageController {
    * the matches for the new one, and Space shows a card again. Nothing fills
    * or copies till they come, nor after a refresh that fails. False then.
    */
-  private async guardMenu(menu: MenuSession, popup: GuardedPopup = "menu"): Promise<boolean> {
-    const url = await this.guard(menu.frame, popup);
+  private async guardMenu(menu: MenuSession, popup: GuardedPopup = "menu", aliasTarget?: string): Promise<boolean> {
+    const url = await this.guard(menu.frame, popup, aliasTarget);
     if (url === menu.frame.url) return true;
     menu.frame = { ...menu.frame, url };
     // The passkeys too: the old URL's `suggest` listed them, past its blocked URIs.
@@ -1202,10 +1299,7 @@ export class PageController {
    * Sends values to the one document they're for. Resolves with whether a
    * `fill` wrote the username alone of a sign-in, see [DocumentResult].
    */
-  private async fill(
-    frame: FrameRef,
-    command: Extract<DocumentCommand, { kind: "fill" | "fill_totp" | "fill_password" }>,
-  ): Promise<boolean> {
+  private async fill(frame: FrameRef, command: FillCommand): Promise<boolean> {
     let answer: unknown;
     try {
       answer = await this.send(frame, command);
@@ -1248,8 +1342,9 @@ export class PageController {
   /**
    * A login fill into [frame]: the app releases [handle] for the frame's page
    * (see [pageOf], which may refuse first), its document gets the values, and
-   * the tab remembers the fill, with [item] for "Fill TOTP". See
-   * [submitsAfterFill] for the sign-in that may follow.
+   * the tab remembers the fill, with [item] for "Fill TOTP". Then the
+   * one-time password, if the app sent it, goes to the clipboard, see
+   * [copyTotp]. See [submitsAfterFill] for the sign-in that may follow.
    */
   private async fillLogin(
     frame: FrameRef,
@@ -1258,14 +1353,40 @@ export class PageController {
     target: FillTarget,
     signal?: AbortSignal,
   ) {
-    const page = await this.pageOf(frame);
-    const values = fillValues(await this.deps.app.request("fill", { handle, ...page }, signal));
+    const response = await this.releaseLogin(frame, handle, signal);
+    const values = fillValues(response);
     const submit = await this.submitsAfterFill(frame);
     const usernameAlone = await this.fill(frame, { kind: "fill", target, ...values, ...(submit ? { submit } : {}) });
     // The username alone of a login with a password, in the top frame, as on a username-first step.
     const passwordStep =
       frame.frameId === 0 && values.password !== undefined && usernameAlone ? (values.username ?? null) : null;
     this.rememberFill(frame, handle, item, passwordStep);
+    void this.copyTotp(response.totp);
+  }
+
+  /**
+   * The app's release of [handle] for a login fill of [frame] (see [pageOf]),
+   * with the item's one-time password for [copyTotp].
+   */
+  private async releaseLogin(frame: FrameRef, handle: string, signal?: AbortSignal) {
+    return this.deps.app.request("fill", { handle, ...(await this.pageOf(frame)), totp: true }, signal);
+  }
+
+  /**
+   * Copies [totp], the one-time password of a login fill's response, once
+   * the document filled: the app sends it when the user wants it copied. The
+   * fill doesn't wait for it, and a failed copy doesn't fail the fill.
+   */
+  private async copyTotp(totp: string | undefined) {
+    if (totp === undefined) return;
+    this.copying++;
+    try {
+      await this.deps.copyText(totp);
+    } catch (error) {
+      console.warn("Keyguard: the one-time password's copy failed", error);
+    } finally {
+      this.copying--;
+    }
   }
 
   /**
@@ -1351,6 +1472,11 @@ export class PageController {
    * code of the login filled on this tab within TOTP_WINDOW_MS. Its prompts
    * close when the tab closes or leaves the page.
    *
+   * Matched logins only: with none, or on a blocked page, it opens the inline
+   * menu of the focused login field, with focus in it; else, or when the menu
+   * doesn't open, it tries the popup, which lists the suggested ones. See
+   * [openPicker].
+   *
    * Without a vault to fill from, as when Keyguard isn't paired or running,
    * it opens the popup instead: at once, before anything awaits, so call it
    * from the command's handler. A locked vault asks to unlock first.
@@ -1374,28 +1500,28 @@ export class PageController {
       // No content script has focus, as in a tab opened before the install:
       // the best login form of the tab, as for the popup.
       const url = tab.url;
-      if (url === undefined || webUrl(url) === null) return;
-      const best = await this.bestItem(url, tab.incognito, signal);
-      if (best === null) return;
-      await this.fillLogin(await this.formFrame(tabId, url), best.handle, best, "page", signal);
+      const best = url === undefined || webUrl(url) === null ? null : await this.bestItem(url, tab.incognito, signal);
+      if (best === null || url === undefined) await this.openPicker(tabId, null, signal);
+      else await this.fillLogin(await this.formFrame(tabId, url), best.handle, best, "page", signal);
       return;
     }
     const { frame, role } = report;
+    if (role === "email") return this.openPicker(tabId, frame, signal);
     const remembered = role === "otp" ? this.rememberedTotp(frame) : null;
     if (remembered !== null) {
       await this.fillTotp(frame, remembered.handle, "focused", signal);
       return;
     }
     const best = await this.bestItem(frame.url, frame.privateWindow, signal, isSignInRole(role) ? tabId : undefined);
-    if (best === null) return;
-    await this.fillLogin(frame, best.handle, best, "focused", signal);
+    if (best === null) await this.openPicker(tabId, role === null ? null : frame, signal);
+    else await this.fillLogin(frame, best.handle, best, "focused", signal);
   }
 
   /**
-   * The match for [url], a page in a private window or not, to fill: on a
-   * sign-in step of tab [tabId], the login used last, see [lastFirst], then
-   * one with a password, then the first. Matched logins first: a suggested
-   * one only when none matches, and the app prompts for it.
+   * The matched login for [url], a page in a private window or not, to fill:
+   * on a sign-in step of tab [tabId], the login used last, see [lastFirst],
+   * then one with a password, then the first. `null` for none, or when the
+   * page is blocked: a suggested login isn't one to fill without a look.
    */
   private async bestItem(
     url: string,
@@ -1405,10 +1531,35 @@ export class PageController {
   ): Promise<SuggestItem | null> {
     const response = await this.deps.app.request("suggest", { url, ...privateWindow(isPrivate) }, signal);
     if (response.blocked) return null;
-    const last = tabId === undefined ? null : this.lastFirst(tabId, url, response.items).last;
     const matched = response.items.filter((item) => item.matched);
-    const items = matched.length > 0 ? matched : response.items;
-    return items.find((item) => item.handle === last) ?? items.find((item) => item.has_password) ?? items[0] ?? null;
+    const last = tabId === undefined ? null : this.lastFirst(tabId, url, matched).last;
+    return (
+      matched.find((item) => item.handle === last) ?? matched.find((item) => item.has_password) ?? matched[0] ?? null
+    );
+  }
+
+  /**
+   * The shortcut with nothing to fill: the inline menu of the focused login
+   * field of [focused], with focus in it; else, or when it doesn't open, the
+   * popup, best effort, see [PageDeps.openPopup]: only while tab [tabId] is
+   * still the selected one, and in its window, as the popup shows the selected
+   * tab's page. Nothing once [signal] aborts.
+   */
+  private async openPicker(tabId: number, focused: FrameRef | null, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    if (focused !== null && (await this.openFocusedMenu(focused))) return;
+    const tab = await this.deps.tab(tabId).catch(() => null);
+    if (signal.aborted || tab?.active !== true) return;
+    await this.deps.openPopup(tab.windowId).catch(() => undefined);
+  }
+
+  /** Has the content script of [frame] open the menu of its focused field, see `menu_open_focused`; whether it did. */
+  private async openFocusedMenu(frame: FrameRef): Promise<boolean> {
+    try {
+      return parseDocumentResult(await this.send(frame, { kind: "menu_open_focused" }), "field_gone").ok;
+    } catch {
+      return false;
+    }
   }
 
   /** Asks every frame of a tab which one has focus. */
@@ -1594,11 +1745,11 @@ export class PageController {
   /**
    * The fill of the password step [token] of [frame] with the password of
    * [memory]'s login, as for [fillLogin]: the document fills the field it
-   * reported, if [stepHolds] once the app released the password.
+   * reported, if [stepHolds] once the app released the password, and the
+   * one-time password goes to the clipboard.
    */
   private async fillStep(frame: FrameRef, memory: FillMemory, token: string, signal: AbortSignal) {
-    const page = await this.pageOf(frame);
-    const { password } = await this.deps.app.request("fill", { handle: memory.handle, ...page }, signal);
+    const { password, totp } = await this.releaseLogin(frame, memory.handle, signal);
     const submit = await this.submitsAfterFill(frame);
     if (!(await this.stepHolds(frame, memory))) return;
     await this.fill(frame, {
@@ -1609,6 +1760,7 @@ export class PageController {
       ...(submit ? { submit } : {}),
     });
     this.rememberFill(frame, memory.handle, memory.totp ?? undefined, null);
+    void this.copyTotp(totp);
   }
 
   /**
@@ -1661,6 +1813,7 @@ export class PageController {
         last,
         icon: await iconRequest,
         create: this.canCreate(response),
+        ...(this.deps.app.supports("email_aliases") ? { aliases: true as const } : {}),
       };
     });
   }

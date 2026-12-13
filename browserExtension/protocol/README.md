@@ -1,4 +1,4 @@
-# Keyguard browser protocol, version 1
+# Keyguard browser protocol, version 2
 
 How the Keyguard browser extension talks to the Keyguard desktop app. This file is
 the specification; the Rust, Kotlin and TypeScript implementations follow it, and
@@ -24,8 +24,9 @@ Conventions:
 ## 1. Transports
 
 The extension reaches the app by native messaging by default. WebSocket is off
-until the user turns it on in both the app and the extension. A session uses one
-transport.
+until the user turns it on in both the app and the extension. On Safari the
+extension uses WebSocket only, so only the app's switch matters. A session uses
+one transport.
 
 ### 1.1 Native messaging
 
@@ -49,8 +50,15 @@ The host also reports its connection to the app:
 ```
 
 To connect, the host opens the CLI agent's socket, found as the `keyguard` CLI
-finds it (`KEYGUARD_CLI_SOCKET`, then the platform default). Frames on that socket
-are a 32-bit big-endian length, then the bytes. The host sends one JSON frame:
+finds it (`KEYGUARD_CLI_SOCKET`, then the platform default). A copy of the host
+in a Flatpak sandbox first opens `keyguard-browser-host.sock` next to itself,
+or `keyguard-browser-host-dev.sock` for the copy `keyguard-browser-host-dev`.
+It waits up to 3 seconds for that socket to accept a connection. If it never
+does, the release copy uses the CLI's lookup, and the development copy reports
+`app_unavailable`. Once the socket accepts, the host doesn't fall back, whatever
+the agent answers. A host under `/app`, which Keyguard's own Flatpak bundles,
+uses only the CLI's lookup. Frames on that socket are a 32-bit big-endian
+length, then the bytes. The host sends one JSON frame:
 
 ```json
 { "type": "browser", "origin": "<origin>", "hostRevision": 1 }
@@ -103,9 +111,11 @@ subprotocol. It never dials `localhost`.
 | Production  | 27584 | `chrome-extension://pbgoonibllaljhcpadklliddccmhdehh` (Chrome Web Store), `chrome-extension://jmiinenokkmkljkgaahelgacgkjemebb` (Edge Add-ons) |
 | Development | 27585 | `chrome-extension://ngjnjkolmoemeghbpilkeiimhacfmkdp`                                                                                          |
 | Both        |       | `moz-extension://<host>`, where `<host>` is 1 to 64 characters of `0`–`9`, `a`–`z` and `-`                                                     |
+| Both        |       | `safari-web-extension://<host>`, where `<host>` is 1 to 64 characters of `0`–`9`, `a`–`f`, `A`–`F` and `-`                                     |
 
-Firefox picks the `moz-extension` host at random per profile, so it names no
-extension: the agent checks only its form.
+Firefox picks the `moz-extension` host at random per profile. Safari picks a
+new `safari-web-extension` host on every launch. Neither names an extension:
+the agent checks only their form.
 
 The agent:
 
@@ -133,7 +143,9 @@ The agent:
 
 - Answers 403 and 404 with plain HTTP: no body, no CORS headers.
 - Tells the app that the session came over WebSocket, with its origin, and
-  waits up to 30 seconds for it to open the session. With no answer, it sends
+  waits up to 30 seconds for it to open the session. For a
+  `safari-web-extension` origin, it passes `safari-web-extension://`, with no
+  host, see [Noise](#2-noise). With no answer, it sends
   `app_unavailable`.
 - Relays the app's refusals as over native messaging. The app serves at most 4
   WebSocket sessions, counted apart from native messaging, and refuses another
@@ -229,6 +241,11 @@ trailing slash: `chrome-extension://<id>` or `moz-extension://<host>`. Firefox's
 host is random per profile and names no extension. The extension gets the
 origin from `self.location.origin`.
 
+On Safari, the origin is the constant `safari-web-extension://`, with no host.
+Safari changes the host on every launch, and a pairing belongs to its origin;
+without the host, the pairing outlives the launch. The agent passes this
+constant for any `safari-web-extension` header.
+
 The app takes the origin from the host or the agent, which take it from the
 browser. If the two sides disagree, the initiator fails to decrypt message 2.
 
@@ -237,30 +254,42 @@ browser. If the two sides disagree, the initiator fails to decrypt message 2.
 - The extension creates one X25519 static key pair on install. It keeps the key
   pair and the pinned app key in the IndexedDB of its extension origin. Content
   scripts run in the page's origin and can't open it; browsers expose
-  `storage.local` to them.
+  `storage.local` to them. Safari keeps the extension origin's IndexedDB across
+  launches, though it changes the origin on every launch.
 - An extension keeps a stored record of a later format as it is: it neither
   uses nor replaces it, and starts no session.
 - The app has one static key pair, shared by all extensions.
+- The extension keeps the [run token](#run-tokens) of each transport in
+  `storage.session`, restricted to its own pages, never in the profile. The
+  app keeps only a digest, in memory.
 
 ### Security scope
 
-- Code that runs under the user's account is out of scope. It can change the
+- A read-only copy of the browser profile contains the pairing key but no run
+  token. It cannot resume an authorized run. Code controlling the running
+  browser or desktop app is outside this protection. Same-user code may change the
   browser's environment and native messaging manifest, the extension's
   IndexedDB and the app's files. The app's files hold its static private key
   unencrypted.
 - The vault's record of a pairing guards vault data: while the vault is
   unlocked, every request of a paired session but `cancel` checks it, see
   [Storage](#storage).
-- While the vault is locked, the outside record alone pairs a session. The
-  session can send only `hello`, `cancel`, `unlock`, `generate` and the passkey
-  requests. A passkey request shows the unlock prompt, then checks the vault's
-  record.
+- The static key of a pairing alone reaches nothing of the vault. Every
+  request but `hello`, `cancel` and those of pairing and
+  [run tokens](#run-tokens) needs the run token of the browser's current run.
+- While the vault is locked, the outside record alone pairs a session. With a
+  run token, the session can send only `hello`, `cancel`, `unlock`, `generate`
+  and the passkey requests. A passkey request shows the unlock prompt, then
+  checks the vault's record.
 - An outside store that fails to parse reads as empty. The app makes a new
   static key, and paired extensions report a changed key.
 - Over WebSocket, the agent can't tell who connects. Any local program, of any
   user or sandbox with loopback access, can open a session and send any
   `Origin`. The header check stops web pages only.
-- Any Firefox extension passes the `Origin` check. Pairing is the only gate.
+- Any Firefox or Safari extension passes the WebSocket `Origin` check. Vault
+  requests require a pairing and the [run token](#run-tokens) for the current
+  browser run. Safari extensions share one origin. Keyguard distinguishes
+  their pairings by the extension's static key.
 - A program can listen on the port while Keyguard doesn't. The pinned key
   protects a paired extension. An unpaired one relies on the browser-side
   confirmation of [Pairing](#8-pairing).
@@ -272,8 +301,9 @@ Threats to the WebSocket transport:
 | Web page                               | The `Origin` allowlist. Browsers set a page's `Origin`.                                              | None known.                                                                              |
 | DNS rebinding                          | The `Origin` allowlist. A rebound page keeps its own `Origin`.                                       | None known.                                                                              |
 | Port probing                           | 403 and 404 have no body and no CORS headers.                                                        | A page may learn that something listens, so Keyguard runs.                               |
-| Another Chromium extension             | Only Keyguard's IDs pass.                                                                            | One that rewrites request headers can pass; pairing still gates it.                      |
-| Another Firefox extension              | Pairing: the pairing window and confirmation on both sides.                                          | During the window, it can ask to pair and show its own copy of the code.                 |
+| Another Chromium extension             | Only Keyguard's IDs pass the origin check.                                                           | Vault access still requires pairing and a current run token if this check is bypassed.   |
+| Another Firefox extension              | An open pairing window and confirmation on both sides. Vault access also requires a run token.       | During the window, it can ask to pair and show its own copy of the code.                 |
+| Another Safari extension               | As for a Firefox extension.                                                                          | As above. It shares the origin of Keyguard's pairing, but not its static key.            |
 | Program of the same user, or sandboxed | As for a Firefox extension, and the pinned key.                                                      | It can open sessions with any `Origin` and ask to pair during the window.                |
 | Program of another OS user             | As above. The agent doesn't look up the peer process.                                                | As above: loopback has no per-user access control.                                       |
 | Pairing prompt spam                    | The pairing window, one prompt per session, and a count of 3 unseen attempts.                        | During the window, a program can show a prompt from each of its sessions.                |
@@ -364,8 +394,10 @@ The plaintext of each transport message is a flags byte followed by data.
   3. No `type`, or one that isn't a string: `invalid_request`.
   4. An unknown `type`: `not_supported`.
   5. A capability the session didn't agree on: `not_supported`.
-  6. The [gate](#gates).
-  7. The request's fields: `invalid_request`. Then the request's own checks.
+  6. An `authorize`, `authorize_commit`, or `authorize_reveal` request while
+     any of those three or `pair_reveal` is in flight on this session: `busy`.
+  7. The [gate](#gates).
+  8. The request's fields: `invalid_request`. Then the request's own checks.
 - Both sides ignore unknown fields and unknown events.
 - The extension treats an unknown vault state, in a response or a `vault` event,
   as `"locked"`.
@@ -375,13 +407,14 @@ The plaintext of each transport message is a flags byte followed by data.
 
 ### Gates
 
-| Gate     | Requirement                                                                                                                                                                                                                                                                                                                                                                                        |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| none     | Any session.                                                                                                                                                                                                                                                                                                                                                                                       |
-| unpaired | An unpaired session; a paired one gets `invalid_request`.                                                                                                                                                                                                                                                                                                                                          |
-| paired   | A paired session; an unpaired one gets `unpaired`.                                                                                                                                                                                                                                                                                                                                                 |
-| unlocked | Paired, and the vault is unlocked; otherwise `vault_locked`.                                                                                                                                                                                                                                                                                                                                       |
-| approval | Unlocked, and the user approves the release. An approval window may cover later releases of the same item on the same site to the same pairing; locking the vault ends it. Items with master-password re-prompt always ask, and the user confirms their identity. A `fill` or `totp` of a handle that isn't matched, or in a frame of another site, always asks, see [`fill`, `totp`](#fill-totp). |
+| Gate       | Requirement                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none       | Any session.                                                                                                                                                                                                                                                                                                                                                                                                            |
+| unpaired   | An unpaired session; a paired one gets `invalid_request`.                                                                                                                                                                                                                                                                                                                                                               |
+| paired     | A paired session; an unpaired one gets `unpaired`.                                                                                                                                                                                                                                                                                                                                                                      |
+| authorized | Paired, and the session holds the current [run token](#run-tokens) of its pairing; otherwise `unauthorized`.                                                                                                                                                                                                                                                                                                            |
+| unlocked   | Authorized, and the vault is unlocked; otherwise `vault_locked`.                                                                                                                                                                                                                                                                                                                                                        |
+| approval   | Unlocked, and the user approves the release. An approval window may cover later releases of the same item on the same site to the same run token; locking the vault or a new run token ends it. Items with master-password re-prompt always ask, and the user confirms their identity. A `fill` or `totp` of a handle that isn't matched, or in a frame of another site, always asks, see [`fill`, `totp`](#fill-totp). |
 
 ### Pages and sites
 
@@ -407,7 +440,8 @@ What the user saves is stored as usual: the login of `save`, the rule of
 `fill` or `totp` adds.
 
 Requests that carry it: `suggest`, `search`, `fill`, `totp`, `generate`,
-`save`, `never_save`, `passkey_get` and `passkey_create`.
+`list_email_alias_providers`, `create_email_alias`, `save`, `never_save`, `passkey_get`
+and `passkey_create`.
 
 ### Blocked URIs
 
@@ -425,7 +459,7 @@ Gate: none.
 
 | Request field  | Type     |                                                                      |
 | -------------- | -------- | -------------------------------------------------------------------- |
-| `protocol`     | integer  | Highest protocol version the extension speaks. This document is `1`. |
+| `protocol`     | integer  | Highest protocol version the extension speaks. This document is `2`. |
 | `capabilities` | string[] | Optional features the extension uses.                                |
 
 | Response field | Type                       |                                                             |
@@ -454,17 +488,28 @@ longer than the app does.
 The app answers a `hello` after a successful one with `invalid_request` and
 changes nothing; a failed `hello` may be retried.
 
-Capabilities in version 1:
+Version 2 added [run tokens](#run-tokens). The app speaks only version 2: a
+version 1 extension, which a pairing alone serves, gets `not_supported` and
+asks the user to update it. An extension may still speak version 1 with an
+older app; such a session needs no run token.
 
-| Capability | Requests                        |
-| ---------- | ------------------------------- |
-| `passkeys` | `passkey_get`, `passkey_create` |
-| `save`     | `save`, `never_save`            |
+Capabilities:
+
+| Capability      | Requests                                           |
+| --------------- | -------------------------------------------------- |
+| `passkeys`      | `passkey_get`, `passkey_create`                    |
+| `save`          | `save`, `never_save`                               |
+| `email_aliases` | `list_email_alias_providers`, `create_email_alias` |
 
 A request of a capability missing from the response gets `not_supported`.
 
 If `paired` is `false` while the extension holds a pairing, the app removed it.
-The extension forgets the pairing and offers to pair again.
+The extension forgets the pairing and its run token, and offers to pair again.
+
+If `paired` is `true`, the extension sends [`authorize`](#authorize) with the
+run token it kept in this run of the browser. Without one, or after
+`unauthorized`, it waits for the user to confirm the run, and sends nothing
+that prompts until they do.
 
 If the app cannot read the format of its pairing records, it answers `hello`
 with `update_required`. The extension keeps its key and its pinned app key and
@@ -486,7 +531,40 @@ Response: `nonce`, base64, 32 bytes: the app's nonce.
 | ------------------- | ---------------- | ---------------------- |
 | `nonce`             | base64, 32 bytes | The extension's nonce. |
 
-Response: `vault`, `"locked"` or `"unlocked"`. The session is paired from then on.
+Response: `vault`, `"locked"` or `"unlocked"`, and `token`, base64 of the
+32-byte [run token](#run-tokens) of the browser's run. The session is paired
+and authorized from then on: the user approved both with one prompt.
+
+### `authorize_commit`, `authorize_reveal`
+
+Gate: paired. A session that holds the current run token gets
+`invalid_request`. The app always prompts, see [Run tokens](#run-tokens).
+
+| `authorize_commit` field | Type             |                                          |
+| ------------------------ | ---------------- | ---------------------------------------- |
+| `commit`                 | base64, 32 bytes | The commitment to the extension's nonce. |
+
+Response: `nonce`, base64, 32 bytes: the app's nonce.
+
+| `authorize_reveal` field | Type             |                        |
+| ------------------------ | ---------------- | ---------------------- |
+| `nonce`                  | base64, 32 bytes | The extension's nonce. |
+
+Response: `vault` and `token`, as for `pair_reveal`. The token replaces the
+pairing's earlier one.
+
+### `authorize`
+
+Gate: paired. A session that holds the current run token gets
+`invalid_request`. Never prompts.
+
+| Request field | Type             |                                               |
+| ------------- | ---------------- | --------------------------------------------- |
+| `token`       | base64, 32 bytes | The run token the extension kept in this run. |
+
+Response: `vault`. A token that isn't the current one of the session's
+pairing, key and origin gets `unauthorized`; one that isn't base64,
+`invalid_request`.
 
 ### `cancel`
 
@@ -502,8 +580,10 @@ Response: no fields. The app answers at once, whatever `target` names.
   window off the screen and answers it with `cancelled`. A `passkey_create`
   stopped before the app starts to store the passkey stores nothing, and a
   stopped `save` closes its window before it shows.
-- A `cancel` doesn't undo a pairing the user approved: once the app stores it,
-  `pair_reveal` answers `{vault}`, not `cancelled`.
+- Once the app commits an approved pairing or run confirmation, `pair_reveal`
+  or `authorize_reveal` answers `{vault, token}` even if a `cancel` arrives.
+  If another confirmation replaces that token before the app writes the reply,
+  the app answers `unauthorized`.
 - If `target` names no request in flight, unknown or already answered, nothing
   happens.
 - A `cancel` sent before `hello`, or without an integer `target`, gets
@@ -517,7 +597,7 @@ answer.
 
 ### `unlock`
 
-Gate: paired. No fields.
+Gate: authorized. No fields.
 
 Response: `vault`, `"locked"` or `"unlocked"`.
 
@@ -626,6 +706,7 @@ Gate: approval.
 | `url`            | string   | The URL to fill, from the sender. It must be on the same [site](#pages-and-sites) as the URL of the request that issued the handle, and not be [blocked](#blocked-uris); otherwise `not_allowed`.                                                                                                                                                                                                                                                           |
 | `top_origin`     | string?  | The origin of the tab's top frame, such as `https://example.com`, when the frame of `url` has another origin. The background takes it from the browser, never from page content: from the tab's URL or, when that isn't `http` or `https`, from the sender of a message of the top frame's content script, as for an `about:blank` popup. It sends no `fill` or `totp` when neither tells. Anything but an `http` or `https` origin gets `invalid_request`. |
 | `private_window` | boolean? | `true` for a page of a [private window](#private-windows).                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `totp`           | boolean? | `fill` only: `true` asks for the item's current one-time password too, see the `fill` response. The `totp` request ignores it.                                                                                                                                                                                                                                                                                                                              |
 
 A frame of another site, whose `top_origin` isn't on the site of `url`:
 
@@ -650,10 +731,11 @@ A handle that isn't matched, see [Handles](#7-handles):
 
 `fill` response, with each field absent when empty:
 
-| Field      | Type    |
-| ---------- | ------- |
-| `username` | string? |
-| `password` | string? |
+| Field      | Type    |                                                                                                                                                                                                                |
+| ---------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `username` | string? |                                                                                                                                                                                                                |
+| `password` | string? |                                                                                                                                                                                                                |
+| `totp`     | string? | The item's current one-time password, when the request has `totp: true`, the item has a TOTP and the user turned on **Auto-copy one-time passwords**. The extension copies it to the clipboard after the fill. |
 
 `totp` response: `code`, string.
 
@@ -668,7 +750,7 @@ re-prompt or stopped matching the page, the approval no longer covers it:
 
 ### `generate`
 
-Gate: paired.
+Gate: authorized.
 
 | Request field    | Type     |                                                            |
 | ---------------- | -------- | ---------------------------------------------------------- |
@@ -677,6 +759,36 @@ Gate: paired.
 
 Response: `password`, string, made with the settings of the app's password
 generator. The vault may be locked.
+
+### `list_email_alias_providers`, `create_email_alias`
+
+Gate: unlocked. Capability: `email_aliases`.
+
+| Request field    | Type     | Meaning                                                    |
+| ---------------- | -------- | ---------------------------------------------------------- |
+| `url`            | string   | The page the alias is for.                                 |
+| `private_window` | boolean? | `true` for a page of a [private window](#private-windows). |
+| `handle`         | string   | Only for `create_email_alias`. The provider to use.        |
+
+Both requests refuse a blocked page with `not_allowed`. Saving-only rules
+do not apply. The app sends no site information to the provider.
+
+- `list_email_alias_providers` reads the vault without contacting any provider.
+  It answers with `providers`, an array of objects with strings `handle`,
+  `name` (the user's label) and `service` (the service name). The handle
+  belongs to this session, unlocked vault, page origin and configuration.
+  A different origin, a changed or deleted provider or a new unlock
+  invalidates it. No configuration fields cross the connection.
+- `create_email_alias` creates one address on explicit selection and answers
+  with `alias`, a string. The app adds the address to generator history
+  except in a private window. A provider failure returns `not_allowed`
+  without the provider's message. Never automatically retry creation.
+  Cancellation or a lost reply cannot undo an address the provider created.
+
+Closing the inline menu stops the fill. The extension still awaits a creation
+already sent while the tab remains on the origin, so it can offer that
+address again. It keeps the address in memory for up to five minutes in
+that tab and origin, until lock or disconnect.
 
 ### `save`
 
@@ -735,7 +847,7 @@ only, for the registrable domain of `url`:
 
 ### `passkey_get`, `passkey_create`
 
-Gate: paired, then as for approval. Capability: `passkeys`.
+Gate: authorized, then as for approval. Capability: `passkeys`.
 
 While the vault is locked, the app first shows its unlock prompt, as `unlock`
 does: closing it answers `user_denied`, and a timeout `approval_timeout`. Once
@@ -765,7 +877,7 @@ Response: `credential`, a `RegistrationResponseJSON`, with `"none"` attestation.
 The app builds `clientDataJSON` itself, with `origin`. Before it prompts, it
 checks:
 
-1. `same_origin_with_ancestors: false` gets `not_supported`: version 1 doesn't
+1. `same_origin_with_ancestors: false` gets `not_supported`: this version doesn't
    serve cross-origin calls.
 2. `options` must parse as WebAuthn JSON; otherwise `invalid_request`.
 3. `origin` must be `https`, or `http://localhost` with an optional port. It
@@ -802,7 +914,7 @@ checks:
 
 - An empty `pubKeyCredParams` means ES256 (`-7`) and RS256 (`-257`), as
   WebAuthn says. If the app supports none of the resulting list, it answers
-  `not_supported`. Version 1 supports ES256.
+  `not_supported`. This version supports ES256.
 - The app opens a window where the user picks the login that stores the
   passkey. The user can add a login there first.
 - An `attestation` that WebAuthn doesn't know counts as `"none"`, the default.
@@ -831,9 +943,9 @@ User verification:
   as in WebAuthn. An unlock during the request counts, and then the app doesn't
   ask again.
 - An identity check lasts for the approval window, at most 30 seconds, for the
-  requests of the same pairing. Unlocking the vault or confirming the identity
-  in a prompt starts it. Locking the vault or turning the integration off ends
-  it. Meanwhile, an approval window that covers the item asks nothing, and a
+  requests using the same run token. Unlocking the vault or confirming the identity
+  in a prompt starts it. Locking the vault, replacing the token or turning the
+  integration off ends it. Meanwhile, an approval window that covers the item asks nothing, and a
   prompt doesn't ask for the identity.
 - The authenticator data reports a verified user when the user unlocked the
   vault during the request, confirmed their identity, or has a recent identity
@@ -848,22 +960,22 @@ prompt comes first.
 
 The extension answers the page:
 
-| Code            | The extension                                                                |
-| --------------- | ---------------------------------------------------------------------------- |
-| `not_supported` | Lets the browser handle the call.                                            |
-| `invalid_state` | Rejects with `InvalidStateError`.                                            |
-| `security`      | Rejects with `SecurityError`.                                                |
-| Any other       | Rejects with `NotAllowedError`, also when the user closes the unlock prompt. |
+| Code                            | The extension                                                                |
+| ------------------------------- | ---------------------------------------------------------------------------- |
+| `not_supported`, `unauthorized` | Lets the browser handle the call.                                            |
+| `invalid_state`                 | Rejects with `InvalidStateError`.                                            |
+| `security`                      | Rejects with `SecurityError`.                                                |
+| Any other                       | Rejects with `NotAllowedError`, also when the user closes the unlock prompt. |
 
 A conditional `passkey_get` is the exception: after a failed pick, the page's call
-stays pending and the inline menu shows the error. `not_supported` hands the call
-to the browser, and so does the session ending or losing `passkeys` while the call
-waits.
+stays pending and the inline menu shows the error. A `not_supported` or
+`unauthorized` reply hands the call to the browser. The browser also takes over
+if the session ends or loses `passkeys` while the call waits.
 
 The extension also lets the browser handle the call when:
 
 - the user turned passkeys off in the extension, or the session lacks `passkeys`;
-- the extension isn't paired, or the app isn't running;
+- the extension is unpaired, its run is unconfirmed, or the app is unavailable;
 - the frame has an ancestor of another origin. The extension doesn't send
   `same_origin_with_ancestors: false`;
 - `mediation` is `"silent"`, which allows no prompt. The extension doesn't send
@@ -875,7 +987,8 @@ extension send `cancel` for the request.
 
 ## 6. Events
 
-The app sends events to paired sessions only.
+The app sends `vault` to an authorized session after its authorization reply.
+That reply includes the current vault state. The other events go to paired sessions.
 
 | Event      | Fields                              |                                                                                                  |
 | ---------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -922,10 +1035,10 @@ nonces that make both codes match, so it succeeds with a chance of 1 in 10^6.
    compare it with the browser and to name the browser. The name is prefilled
    from the verified browser process, or else from `name`. Over WebSocket, it
    comes from `name`, and the prompt says the session came over WebSocket. For
-   a `moz-extension` origin, it also says that Keyguard can't identify the
-   extension.
+   a `moz-extension` or `safari-web-extension` origin, it also says that
+   Keyguard can't identify the extension.
 5. The app answers:
-   - `{vault}` once the user confirms. It stores the extension's static key and
+   - `{vault, token}` once the user confirms. It stores the extension's static key and
      the name under an ID of its own, see [Storage](#storage). The extension
      pins the app's static key. Over WebSocket, it pins it only after the user
      confirms in the browser that Keyguard shows the same code.
@@ -999,6 +1112,40 @@ No field stores the transport: the form of the origin tells it.
   never overwrites it. It reports `update_required` when checking a pairing
   against that store. Only a confirmed removal sends `revoked`.
 
+### Run tokens
+
+A pairing lives as long as the extension's static key. A run token lives for
+one run of the browser: the extension keeps it in `storage.session`, which the
+browser clears when it quits. A session reaches the vault only with the
+current token of its pairing.
+
+- The app makes a token of 32 random bytes when the user approves a pairing,
+  or the confirmation of a new run. It never makes one without that prompt.
+- The app keeps `SHA-256("keyguard-browser-run-token/v1\n" || token)` in
+  memory, bound to the pairing, the extension's static key and its origin, so
+  to the transport. One token per pairing: a new one replaces the old one,
+  closes sessions holding the old one, and cancels their pending requests.
+  Presenting the old token on a new connection returns `unauthorized`.
+- A restart of the app, the removal of the pairing, a new pairing of the key,
+  or turning the integration off ends the token. Locking the vault doesn't:
+  it ends the approval windows and identity checks only, which belong to the
+  token, so a new run starts without any.
+- The extension sends `authorize` with its token after `hello`, also when its
+  background restarts. Without a token it shows the user that the browser
+  needs confirming, and starts `authorize_commit` only once they ask.
+- The extension never writes the token to the profile, a log or a content
+  script. Without `storage.session`, it keeps the token in memory only.
+
+The confirmation of a new run is a [pairing](#8-pairing) of the same
+connection, with its own domain strings: `"keyguard-browser-authorize-commit/v1\n"`
+in place of the commitment's, and `"keyguard-browser-authorize-sas/v1"` in
+place of the code's info prefix. The code binds the handshake hash `h` of the
+session that receives the token. The app's prompt names the pairing and shows
+the code; the user approves it if the browser shows the same code. Attempts
+count with the transport's pairing attempts. Unlike pairing, it needs neither
+an unlocked vault nor the WebSocket pairing window, and the browser doesn't ask
+to compare the code, since the app's key is pinned.
+
 ## 9. Errors
 
 | Code               | Meaning                                                                                                                                                                                                                                                                                        |
@@ -1006,6 +1153,7 @@ No field stores the transport: the form of the origin tells it.
 | `vault_locked`     | The request needs an unlocked vault.                                                                                                                                                                                                                                                           |
 | `update_required`  | The desktop app cannot read its browser pairing format. Keep the pairing and retry after updating the app.                                                                                                                                                                                     |
 | `unpaired`         | The session isn't paired.                                                                                                                                                                                                                                                                      |
+| `unauthorized`     | The session is paired, but holds no current [run token](#run-tokens). The extension forgets its token and waits for the user to confirm the run.                                                                                                                                               |
 | `user_denied`      | The user declined.                                                                                                                                                                                                                                                                             |
 | `approval_timeout` | The prompt timed out.                                                                                                                                                                                                                                                                          |
 | `not_allowed`      | A valid request that the app refuses, such as a handle used on another site, a [blocked](#blocked-uris) page, a `save` where saving is blocked, a pairing or rule it can't store, or a WebSocket `pair_commit` outside the pairing window. Also an unexpected failure in the app.              |
@@ -1014,7 +1162,7 @@ No field stores the transport: the form of the origin tells it.
 | `invalid_state`    | A passkey of `excludeCredentials` is already in the vault.                                                                                                                                                                                                                                     |
 | `invalid_request`  | A missing or mistyped field, an unknown handle, a request out of order.                                                                                                                                                                                                                        |
 | `too_large`        | The response would exceed 1 MiB.                                                                                                                                                                                                                                                               |
-| `busy`             | 8 requests are in flight; the session's `unlock` prompt is open, its `pair_reveal` is unanswered, or its save window, passkey pick prompt or passkey window is open; or 3 pairing attempts of the transport are unseen. See [Pairing](#8-pairing).                                             |
+| `busy`             | 8 requests are in flight; the session's `unlock` prompt is open, an authorization request overlaps another, its `pair_reveal` is unanswered, or its save window, passkey pick prompt or passkey window is open; or 3 pairing attempts of the transport are unseen. See [Pairing](#8-pairing).  |
 | `cancelled`        | The extension cancelled the request.                                                                                                                                                                                                                                                           |
 
 The extension treats an unknown code as a failure without retrying.
@@ -1035,10 +1183,11 @@ and run it through the extension's checks. They catch a missing or unread file,
 and a disagreement on the shapes the files hold. An optional field is covered
 only when one file holds it and another omits it.
 
-[`compatibility/v1.json`](compatibility/v1.json) freezes the v1 requests,
-responses, events and errors. Keep this snapshot unchanged when updating the
-current fixtures. The app tests decode its requests and check that serialized
-replies retain the v1 fields. The extension tests replay its responses, events
+[`compatibility/v1.json`](compatibility/v1.json) and
+[`compatibility/v2.json`](compatibility/v2.json) freeze the requests,
+responses, events and errors. Keep these snapshots unchanged when updating the
+current fixtures. For each supported version the app tests decode the frozen
+requests and check that replies retain the frozen fields. The extension tests replay its responses, events
 and errors through a protocol session. Add a separate snapshot for each later
 protocol version. Each side's tests replay the snapshot of every version in its
 range; a version in the range without a snapshot fails them.
@@ -1049,10 +1198,13 @@ range; a version in the range without a snapshot fails them.
   shipped with snow 0.10.0. Senders alternate, starting with the initiator.
 - `keyguard`: a session of this profile with fixed keys and ephemerals: the
   prologue of `chrome-extension://abcdefghijklmnopabcdefghijklmnop/`, the three
-  handshake messages, then `hello` and `pair_commit` with their responses. Each
+  handshake messages, then `hello` and `pair_commit` with their responses, of
+  protocol version 1. Each
   message names its `sender`, since the extension sends twice in a row after the
   handshake. Framed messages also carry their JSON as `text`. `pairing` holds the
   nonces, the commitment, the code's `info` and HKDF output, and the code.
+  `authorization` holds the same for the confirmation of a new run, see
+  [Run tokens](#run-tokens), with the nonces of `pairing`.
 - `keyguard_websocket`: the handshakes of two WebSocket origins,
   `chrome-extension://abcdefghijklmnopabcdefghijklmnop` and
   `moz-extension://01234567-89ab-4cde-8f01-23456789abcd`, with the keys and
@@ -1074,6 +1226,8 @@ cargo test -p keyguard-crypto-core --lib -- --ignored write_browser_vectors
 the cases of [section 1.2](#12-websocket):
 
 - `origins`: for each channel, `Origin` headers that pass and that fail.
+- `session_origins`: the origin the agent passes the app for a header that
+  passes, where it isn't the header as written.
 - `upgrades`: an upgrade's channel, `Origin` and path, and its result:
   `accept`, `403`, `404` or `update_required`. A `null` header is absent.
 - `control`: the status messages and the close each one brings, the ping, text

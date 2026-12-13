@@ -20,9 +20,11 @@
   import { callErrorCode, type PopupClient } from "../../src/lib/ui/popupClient";
   import { moveSelection, popupActions, popupKey, runsOnMac, type PopupAction } from "../../src/lib/ui/popupKeys";
   import { PopupSearch, type SearchView } from "../../src/lib/ui/popupSearch";
+  import { enter } from "../../src/lib/ui/motion";
   import { errorText } from "../../src/lib/ui/statusText";
   import ActionStrip from "./ActionStrip.svelte";
   import { PASSWORD_GENERATOR } from "../../src/lib/ui/features";
+  import Aliases from "./Aliases.svelte";
   import Generator from "./Generator.svelte";
   import ItemList, { optionId, type Item, type ListView } from "./ItemList.svelte";
 
@@ -38,6 +40,10 @@
   /** Matches the layout's media queries below. */
   const NARROW_QUERY = "(max-width: 559px)";
   const mac = runsOnMac();
+  /** The details of another item come in. */
+  const detailEnter = enter({ opacity: 0, translate: "0 8px" }, 180);
+  /** Narrow: the details slide in over the list; as --duration-long of theme.css. */
+  const drillIn = enter({ opacity: 0, translate: "32px 0" }, 300);
 
   let page = $state.raw<PageSuggestions | null>(null);
   let pageError = $state<string | null>(null);
@@ -47,7 +53,9 @@
   let busy = $state.raw<{ handle: string; action: PopupAction | UriCopy } | null>(null);
   /** The row picked in a list; another list selects its first row. */
   let picked = $state.raw<{ list: Item[]; handle: string } | null>(null);
-  let generatorOpen = $state(false);
+  let generator = $state<"password" | "alias" | null>(null);
+  const generatorOpen = $derived(generator !== null);
+  const aliasOrigin = $derived(page?.kind === "items" && page.aliases ? page.origin : null);
   /** Whether "New login" runs, and the error of its last run. */
   let creating = $state(false);
   let createError = $state<string | null>(null);
@@ -169,7 +177,7 @@
     if (item === undefined || busy !== null) return;
     if (item.handle !== selected?.handle) error = null;
     picked = { list: items, handle: item.handle };
-    generatorOpen = false;
+    generator = null;
   }
 
   // A press on a row: the keys go on in the field, as in Quick search.
@@ -200,12 +208,12 @@
 
   function back() {
     detailOpen = false;
-    generatorOpen = false;
+    generator = null;
     field?.focus();
   }
 
-  function toggleGenerator() {
-    generatorOpen = !generatorOpen;
+  function toggleGenerator(kind: "alias" | "password") {
+    generator = generator === kind ? null : kind;
     if (!generatorOpen) detailOpen = false;
   }
 
@@ -369,13 +377,24 @@
         <Icon name="add" />
       </button>
     {/if}
+    {#if aliasOrigin !== null}
+      <button
+        class="icon-btn"
+        aria-pressed={generator === "alias"}
+        aria-label={t("browser_extension_alias_create")}
+        title={t("browser_extension_alias_create")}
+        onclick={() => toggleGenerator("alias")}
+      >
+        <Icon name="email" />
+      </button>
+    {/if}
     {#if PASSWORD_GENERATOR}
       <button
         class="icon-btn"
-        aria-pressed={generatorOpen}
+        aria-pressed={generator === "password"}
         aria-label={t("generator_header_password_title")}
         title={t("generator_header_password_title")}
-        onclick={toggleGenerator}
+        onclick={() => toggleGenerator("password")}
       >
         <Icon name="password" />
       </button>
@@ -395,7 +414,15 @@
       <ItemList view={list} listboxId={LISTBOX_ID} selected={selected?.handle ?? null} {last} {iconOf} onpick={pick} />
     </div>
 
-    <section class="detail-pane" aria-label={generatorOpen ? t("generator_header_password_title") : selected?.name}>
+    <section
+      class="detail-pane"
+      {@attach narrow.current && drilled ? drillIn : undefined}
+      aria-label={generator === "alias"
+        ? t("browser_extension_alias_create")
+        : generatorOpen
+          ? t("generator_header_password_title")
+          : selected?.name}
+    >
       <div class="back-bar">
         <button
           class="icon-btn"
@@ -407,8 +434,12 @@
         </button>
       </div>
       <!-- The flag first: while it's off, the build drops the generator's code (its styles stay, with the import). -->
-      {#if PASSWORD_GENERATOR && generatorOpen}
-        <div class="detail-content">
+      {#if generator === "alias" && aliasOrigin !== null && typeof tabId === "number"}
+        <div {@attach detailEnter}>
+          <Aliases {client} {tabId} origin={aliasOrigin} oncopied={copied} />
+        </div>
+      {:else if PASSWORD_GENERATOR && generator === "password"}
+        <div {@attach detailEnter}>
           <Generator {client} {tabId} oncopied={copied} />
         </div>
       {:else if selected !== null}
@@ -416,7 +447,7 @@
           <p class="banner" role="alert"><Icon name="error_outline" />{selectedError}</p>
         {/if}
         {#key selected.handle}
-          <div class="detail-content">
+          <div {@attach detailEnter}>
             <ItemDetail
               item={itemViewOf(selected, pageIcon, selected.handle === last)}
               busy={selectedBusy}
@@ -554,17 +585,6 @@
     margin: 8px 16px;
   }
 
-  .detail-content {
-    animation: detail-enter 180ms var(--ease-emphasized-decelerate) both;
-  }
-
-  @keyframes detail-enter {
-    from {
-      opacity: 0;
-      translate: 0 8px;
-    }
-  }
-
   .watermark {
     position: absolute;
     inset: 0;
@@ -589,7 +609,6 @@
 
     .drilled .detail-pane {
       padding-top: 0;
-      animation: drill-in var(--duration-long) var(--ease-emphasized-decelerate) both;
     }
 
     .back-bar {
@@ -600,13 +619,6 @@
       margin: 0 -16px 8px;
       padding: 4px 8px;
       background: var(--surface);
-    }
-  }
-
-  @keyframes drill-in {
-    from {
-      opacity: 0;
-      translate: 32px 0;
     }
   }
 </style>

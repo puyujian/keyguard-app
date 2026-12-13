@@ -70,11 +70,32 @@ class BitwardenMetadataImportTest {
         assertEquals(listOf(note), login.fields)
 
         val large = requests.getValue("large")
+        assertEquals(DSecret.Type.GpgKey, large.type)
         assertEquals(secrets[4].gpgKey?.privateKeyArmored, large.gpgKey.privateKeyArmored)
         assertEquals(secrets[4].gpgKey?.publicKeyArmored, large.gpgKey.publicKeyArmored)
         assertEquals(secrets[5].sshKey?.certificate, requests.getValue("large-ssh").sshKey.certificate)
         // The links point at items of the source account, so none comes back.
         assertTrue(plan.items.all { item -> item.request.fields.none { it.name.orEmpty().startsWith("keyguard.") } })
+    }
+
+    @Test
+    fun `legacy exports with large single-field GPG keys still import`() = runTest {
+        val privateKey = "P".repeat(5_000)
+        val publicKey = "Q".repeat(4_000)
+        val plan = parseImportPlan(
+            format = ImportFormatId.Bitwarden,
+            text = """
+                {"encrypted":false,"items":[{"type":2,"name":"Key","fields":[
+                    {"type":1,"name":"keyguard.gpg.private_key.armored","value":"$privateKey"},
+                    {"type":0,"name":"keyguard.gpg.public_key.armored","value":"$publicKey"}
+                ]}]}
+            """.trimIndent(),
+        )
+        val request = plan.items.single().request
+        assertEquals(DSecret.Type.GpgKey, request.type)
+        assertEquals(privateKey, request.gpgKey.privateKeyArmored)
+        assertEquals(publicKey, request.gpgKey.publicKeyArmored)
+        assertTrue(request.fields.isEmpty())
     }
 
     @Test
@@ -178,6 +199,21 @@ class BitwardenMetadataImportTest {
         val request = parseImportPlan(ImportFormatId.Bitwarden, text).items.single().request
         assertEquals(fields, request.fields)
         assertNull(request.sshKey.certificate)
+    }
+
+    @Test
+    fun `tags survive a Bitwarden round trip without the Keyguard tags array`() = runTest {
+        val tags = listOf("work", "personal, home", "日本語")
+        val note = field("Note", "hello")
+        val secret = createSecret("login", tags = tags, fields = listOf(note))
+        val root = Json.parseToJsonElement(exportMetadataSecrets(listOf(secret))).jsonObject
+        val item = root.getValue("items").jsonArray.single().jsonObject
+        val items = JsonArray(listOf(JsonObject(item - "tags")))
+        val text = JsonObject(root + ("items" to items)).toString()
+
+        val request = parseImportPlan(ImportFormatId.Bitwarden, text).items.single().request
+        assertEquals(tags, request.tags)
+        assertEquals(listOf(note), request.fields)
     }
 
     @Test

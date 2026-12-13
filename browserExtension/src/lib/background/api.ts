@@ -1,7 +1,7 @@
 // The messages between the popup and the background, over a `runtime.Port`
 // named [POPUP_PORT]. The background posts the status when the popup connects
 // and on every change; the popup sends calls and gets one result per call.
-import type { SearchItem, SuggestItem } from "../protocol/messages";
+import type { EmailAliasProvider, SearchItem, SuggestItem } from "../protocol/messages";
 
 export const POPUP_PORT = "popup";
 /** The popup's page, the only one that may connect as [POPUP_PORT]. */
@@ -16,6 +16,16 @@ export type PairingProgress =
    * whether they did. Always `false` over native messaging.
    */
   | { phase: "confirm"; code: string; matched: boolean }
+  | { phase: "failed"; error: CallError };
+
+/**
+ * The confirmation of a new run of a paired browser, protocol §8: the user
+ * compares `code` with the one the app shows, and approves it there.
+ */
+export type ConfirmationProgress =
+  | { phase: "idle" }
+  | { phase: "starting" }
+  | { phase: "confirm"; code: string }
   | { phase: "failed"; error: CallError };
 
 export type ExtensionStatus =
@@ -38,6 +48,11 @@ export type ExtensionStatus =
   | { kind: "connecting" }
   /** `webSocket`: the session is over WebSocket, which the app pairs only after the user asks there. */
   | { kind: "not_paired"; pairing: PairingProgress; webSocket: boolean }
+  /**
+   * Paired, but this run of the browser holds no run token: the user
+   * confirms it in the popup. Nothing of the vault is reachable meanwhile.
+   */
+  | { kind: "unconfirmed"; confirmation: ConfirmationProgress }
   | { kind: "pinned_key_mismatch" }
   | { kind: "locked"; unlocking: boolean; error?: CallError }
   | { kind: "unlocked" };
@@ -49,6 +64,17 @@ export type ExtensionStatus =
  * `invalid_response`, `unknown`.
  */
 export type CallError = string;
+
+export interface RecentAlias {
+  alias: string;
+  expires: number;
+}
+
+export interface AliasOptions {
+  providers: EmailAliasProvider[];
+  recent: RecentAlias | null;
+  privateWindow: boolean;
+}
 
 export type PageSuggestions =
   | { kind: "unsupported" }
@@ -71,6 +97,7 @@ export type PageSuggestions =
       last: string | null;
       icon: string | null;
       create: boolean;
+      aliases?: true;
     };
 
 /**
@@ -92,6 +119,8 @@ export interface Calls {
   pair_confirm: [Record<string, never>, null];
   /** Over WebSocket, the app's code differs: the pairing fails. */
   pair_reject: [Record<string, never>, null];
+  /** Confirms this run of the paired browser with a code that the app shows too. */
+  confirm: [Record<string, never>, null];
   /** After a pinned-key mismatch: forgets the pairing and pairs again. */
   repair: [Record<string, never>, null];
   unlock: [Record<string, never>, null];
@@ -115,6 +144,8 @@ export interface Calls {
    */
   copy_password: [{ tabId: number; handle: string; origin: string }, null];
   copy_totp: [{ tabId: number; handle: string; origin: string }, null];
+  alias_options: [{ tabId: number; origin: string }, AliasOptions];
+  create_alias: [{ tabId: number; origin: string; handle: string }, RecentAlias & { copied: boolean }];
   generate: [{ tabId?: number }, { password: string }];
 }
 
@@ -124,7 +155,7 @@ export type CallResult<M extends CallMethod> = Calls[M][1];
 /** What answers each call. */
 export type CallHandlers = { readonly [M in CallMethod]: (args: CallArgs<M>) => Promise<CallResult<M>> };
 /** The calls about a tab's page, which PageController answers; BackgroundController answers the rest. */
-export type PageCallMethod = "suggest" | "search" | "fill" | "create";
+export type PageCallMethod = "alias_options" | "create_alias" | "suggest" | "search" | "fill" | "create";
 
 export type PopupMessage = { kind: "call"; id: number; method: CallMethod; args: unknown };
 
