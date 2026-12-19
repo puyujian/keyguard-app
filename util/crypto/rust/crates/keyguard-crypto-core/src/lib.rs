@@ -5,8 +5,8 @@
 #![forbid(unsafe_code)]
 
 // Without the `full` feature, only the envelope, the session registry and
-// Noise compile; the dispatchers answer UNSUPPORTED_OPERATION for the rest,
-// and for KKhfs, whose ML-KEM needs `full`.
+// Noise with browser identity proofs compile; the dispatchers answer UNSUPPORTED_OPERATION for the rest,
+// including the device KKhfs and XXhfs+psk3 patterns.
 #[cfg(feature = "full")]
 mod argon2_compat;
 #[cfg(feature = "full")]
@@ -23,7 +23,6 @@ mod hybrid;
 mod labeled;
 #[cfg(feature = "full")]
 mod legacy_pem;
-#[cfg(feature = "full")]
 mod ml_dsa;
 mod ml_kem;
 mod noise;
@@ -50,6 +49,8 @@ mod seal;
 mod sessions;
 #[cfg(feature = "full")]
 mod ssh_certificates;
+#[cfg(feature = "full")]
+mod ssh_ecdsa;
 #[cfg(feature = "full")]
 mod ssh_import;
 #[cfg(feature = "full")]
@@ -118,9 +119,10 @@ pub const CAPABILITY_RSA_OAEP: u64 = 1 << 11;
 pub const CAPABILITY_RSA_KEY_FORMATS: u64 = 1 << 12;
 /// SSH-agent TCP ChaCha20-Poly1305 framing capability bit.
 pub const CAPABILITY_SSH_AGENT_TCP_CHACHA20_POLY1305: u64 = 1 << 13;
-/// RSA/Ed25519 SSH key generation, parsing, formatting, and fingerprint capability bit.
+/// RSA, Ed25519, ECDSA and `ssh-mldsa44-ed25519` SSH key generation, parsing,
+/// formatting, and fingerprint capability bit.
 pub const CAPABILITY_SSH_KEYS: u64 = 1 << 14;
-/// RSA/Ed25519 SSH-agent signing capability bit.
+/// RSA, Ed25519, ECDSA and `ssh-mldsa44-ed25519` SSH-agent signing capability bit.
 pub const CAPABILITY_SSH_AGENT_SIGNING: u64 = 1 << 15;
 /// OpenSSH, PEM, and PuTTY SSH private-key import capability bit.
 pub const CAPABILITY_SSH_PRIVATE_KEY_IMPORT: u64 = 1 << 16;
@@ -140,7 +142,7 @@ pub const CAPABILITY_AES_CBC_HMAC_SHA256_STREAMING: u64 = 1 << 22;
 pub const CAPABILITY_RANDOM_FAST_PATH: u64 = 1 << 23;
 /// P-256 passkey generation, PKCS#8 validation, and ES256 signing.
 pub const CAPABILITY_PASSKEYS: u64 = 1 << 24;
-/// Validated RSA/Ed25519 PKCS#8 export for Credential Exchange Format.
+/// Validated RSA, Ed25519 and ECDSA PKCS#8 export for Credential Exchange Format.
 pub const CAPABILITY_SSH_CXF_EXPORT: u64 = 1 << 25;
 /// OpenSSH public-key decoding into validated SubjectPublicKeyInfo DER.
 pub const CAPABILITY_SSH_PUBLIC_KEY_DECODE: u64 = 1 << 26;
@@ -169,9 +171,10 @@ pub const CAPABILITY_HYBRID: u64 = 1 << 37;
 pub const CAPABILITY_CTAP_PRF: u64 = 1 << 38;
 /// RFC 8032 Ed25519 key generation, signing, and strict verification.
 pub const CAPABILITY_ED25519: u64 = 1 << 39;
-/// Noise XX and XXpsk3 handshakes and transports over generation-tagged
+/// Noise XX, XXhfs and XXpsk3 handshakes and transports over generation-tagged
 /// sessions. They open and close through the stream calls even without
-/// [`CAPABILITY_STREAMING`]. KKhfs also needs [`CAPABILITY_ML_KEM`].
+/// [`CAPABILITY_STREAMING`]. The device patterns KKhfs and XXhfs+psk3 also
+/// need [`CAPABILITY_ML_KEM`].
 pub const CAPABILITY_NOISE: u64 = 1 << 40;
 /// RFC 7748 X25519 key agreement that rejects low-order public keys.
 pub const CAPABILITY_X25519: u64 = 1 << 41;
@@ -202,9 +205,13 @@ pub const CAPABILITY_PASSWORD_WRAP: u64 = 1 << 52;
 /// ML-DSA-87 public keys and signatures by the key pair of a 32-byte seed,
 /// FIPS 204 `KeyGen_internal`, and verification.
 pub const CAPABILITY_ML_DSA: u64 = 1 << 53;
+/// P-384 passkey generation, PKCS#8 validation, and ES384 signing.
+pub const CAPABILITY_PASSKEYS_ES384: u64 = 1 << 54;
+/// ML-DSA-44 and ML-DSA-65 passkeys with RFC 9881 seed-only or combined keys.
+pub const CAPABILITY_PASSKEYS_ML_DSA: u64 = 1 << 55;
 
-// A build without the `full` feature runs Noise only, without ML-KEM. The
-// experimental Emscripten backend has no pthread/shared-memory runtime.
+// Noise-only builds include browser XXhfs but no standalone ML-KEM API.
+// The experimental Emscripten backend has no pthread/shared-memory runtime.
 const UNAVAILABLE_CAPABILITIES: u64 = if !cfg!(feature = "full") {
     !CAPABILITY_NOISE
 } else if cfg!(target_os = "emscripten") {
@@ -241,6 +248,8 @@ pub const CAPABILITIES: u64 = (CAPABILITY_HKDF_SHA256
     | CAPABILITY_AES_CBC_HMAC_SHA256_STREAMING
     | CAPABILITY_RANDOM_FAST_PATH
     | CAPABILITY_PASSKEYS
+    | CAPABILITY_PASSKEYS_ES384
+    | CAPABILITY_PASSKEYS_ML_DSA
     | CAPABILITY_SSH_CXF_EXPORT
     | CAPABILITY_SSH_PUBLIC_KEY_DECODE
     | CAPABILITY_OPENPGP_CLEAR_VERIFY
@@ -333,7 +342,7 @@ pub fn stream_open(request_bytes: &[u8]) -> Vec<u8> {
         | native_stream_open_request::Operation::OpenPgpDecrypt(_) => {
             CAPABILITY_OPENPGP_MESSAGE_STREAMING
         }
-        // The `hfs` exchange runs ML-KEM.
+        // The Noise-only build exposes browser XXhfs but no device HFS patterns.
         native_stream_open_request::Operation::NoiseHandshake(request)
             if request.pattern == protocol::NoisePattern::KkHfs as i32
                 || request.pattern == protocol::NoisePattern::XxHfsPsk3 as i32 =>
@@ -800,7 +809,14 @@ fn execute_one_shot(
         native_request::Operation::MlKemKeyFromSeed(mut request) => {
             ml_kem::key_from_seed_op(std::mem::take(&mut request.seed))?
         }
-        #[cfg(feature = "full")]
+        native_request::Operation::BrowserIdentitySign(mut request) => {
+            let message = ml_dsa::browser_proof(true, &request.message)?;
+            ml_dsa::sign_op(std::mem::take(&mut request.seed), &message)?
+        }
+        native_request::Operation::BrowserIdentityVerify(request) => {
+            let message = ml_dsa::browser_proof(false, &request.message)?;
+            ml_dsa::verify_op(&request.public_key, &message, &request.signature)
+        }
         native_request::Operation::MlDsaPublicKeyFromSeed(mut request) => {
             ml_dsa::public_key_from_seed_op(std::mem::take(&mut request.seed))?
         }
@@ -1024,6 +1040,8 @@ fn one_shot_operation_name(operation: &native_request::Operation) -> &'static st
         }
         native_request::Operation::Ed25519PublicKey(_) => "ed25519_public_key",
         native_request::Operation::MlKemKeyFromSeed(_) => "ml_kem_key_from_seed",
+        native_request::Operation::BrowserIdentitySign(_) => "browser_identity_sign",
+        native_request::Operation::BrowserIdentityVerify(_) => "browser_identity_verify",
         native_request::Operation::MlDsaPublicKeyFromSeed(_) => "ml_dsa_public_key_from_seed",
         native_request::Operation::MlDsaSign(_) => "ml_dsa_sign",
         native_request::Operation::MlDsaVerify(_) => "ml_dsa_verify",
@@ -1711,7 +1729,7 @@ mod tests {
     fn reports_stable_abi_and_capabilities() {
         assert_eq!(ABI_VERSION, 1);
         assert_eq!(PROTOCOL_VERSION, 3);
-        assert_eq!(CAPABILITIES, 0x3fffff7fffffff & !UNAVAILABLE_CAPABILITIES);
+        assert_eq!(CAPABILITIES, 0xffffff7fffffff & !UNAVAILABLE_CAPABILITIES);
         assert_eq!(CAPABILITIES & (1 << 31), 0, "bit 31 is retired");
         assert_eq!(CAPABILITY_PEM_INSPECT, 1 << 45);
         assert_eq!(CAPABILITY_OPENPGP_V6_GENERATION_MUTATION, 1 << 35);
@@ -1745,6 +1763,8 @@ mod tests {
         assert_eq!(CAPABILITY_X25519_ML_KEM_SEAL, 1 << 51);
         assert_eq!(CAPABILITY_PASSWORD_WRAP, 1 << 52);
         assert_eq!(CAPABILITY_ML_DSA, 1 << 53);
+        assert_eq!(CAPABILITY_PASSKEYS_ES384, 1 << 54);
+        assert_eq!(CAPABILITY_PASSKEYS_ML_DSA, 1 << 55);
     }
 
     #[test]

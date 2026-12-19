@@ -8,7 +8,7 @@ pub struct NativeRequest {
     pub protocol_version: u32,
     #[prost(
         oneof = "native_request::Operation",
-        tags = "10, 11, 12, 13, 15, 16, 17, 18, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99"
+        tags = "10, 11, 12, 13, 15, 16, 17, 18, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101"
     )]
     pub operation: ::core::option::Option<native_request::Operation>,
 }
@@ -186,6 +186,12 @@ pub mod native_request {
         MlDsaSign(super::MlDsaSignRequest),
         #[prost(message, tag = "99")]
         MlDsaVerify(super::MlDsaVerifyRequest),
+        /// Browser-only domains. message is the 32-byte identity transcript digest.
+        /// Same result types as ml_dsa_sign and ml_dsa_verify.
+        #[prost(message, tag = "100")]
+        BrowserIdentitySign(super::MlDsaSignRequest),
+        #[prost(message, tag = "101")]
+        BrowserIdentityVerify(super::MlDsaVerifyRequest),
     }
 }
 /// FIDO CTAP 2.2 section 11.5: QR Noise responder handshake.
@@ -565,7 +571,7 @@ pub struct SshAgentSignRequest {
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SshKeyExportCxfRequest {
-    /// Stored PEM text: OpenSSH-armored (either algorithm), PKCS#8, or PKCS#1.
+    /// Stored PEM text: OpenSSH-armored, PKCS#8, PKCS#1 (RSA) or SEC1 (ECDSA).
     #[prost(string, tag = "1")]
     pub private_key_pem: ::prost::alloc::string::String,
     /// Stored OpenSSH public key. Required to validate the key pair and to
@@ -666,7 +672,7 @@ pub struct NoiseKeyPairResult {
     pub public_key: ::prost::alloc::vec::Vec<u8>,
 }
 /// XX_PSK3 and XX_HFS_PSK3 take a 32-byte psk and no remote_public_key. KK_HFS
-/// takes the pinned 32-byte remote_public_key and no psk. XX takes neither. Both sides pass the
+/// takes the pinned 32-byte remote_public_key and no psk. XX and XX_HFS take neither. Both sides pass the
 /// same prologue, at most 65535 bytes.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NoiseHandshakeStreamOpenRequest {
@@ -684,7 +690,7 @@ pub struct NoiseHandshakeStreamOpenRequest {
     pub prologue: ::prost::alloc::vec::Vec<u8>,
 }
 /// Writes the next handshake message; bytes_value holds it. The payload is at
-/// most 63855 bytes for XX_HFS_PSK3 and 63903 for the other patterns.
+/// most 63855 bytes for XX_HFS and XX_HFS_PSK3 and 63903 for the other patterns.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NoiseHandshakeWriteRequest {
     #[prost(uint64, tag = "1")]
@@ -1169,6 +1175,9 @@ pub struct PasskeyKeyMaterial {
     pub public_key_y: ::prost::alloc::vec::Vec<u8>,
     #[prost(bytes = "vec", tag = "5")]
     pub public_key_spki: ::prost::alloc::vec::Vec<u8>,
+    /// Raw AKP public key for ML-DSA. EC keys use x and y instead.
+    #[prost(bytes = "vec", tag = "6")]
+    pub public_key_raw: ::prost::alloc::vec::Vec<u8>,
 }
 /// Exactly one of key_material and error must be populated.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1182,8 +1191,9 @@ pub struct PasskeyKeyInspection {
 pub struct PasskeySignature {
     #[prost(enumeration = "PasskeyAlgorithm", tag = "1")]
     pub algorithm: i32,
+    /// WebAuthn signature, DER for ECDSA and raw for ML-DSA.
     #[prost(bytes = "vec", tag = "2")]
-    pub signature_der: ::prost::alloc::vec::Vec<u8>,
+    pub signature: ::prost::alloc::vec::Vec<u8>,
 }
 /// Exactly one of signature and error must be populated.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2713,6 +2723,12 @@ pub enum SshKeyType {
     Ed25519 = 2,
     /// OpenSSH `ssh-mldsa44-ed25519`: ML-DSA-44 and Ed25519 composite.
     Mldsa44Ed25519 = 3,
+    /// OpenSSH `ecdsa-sha2-nistp256` (RFC 5656): ECDSA on P-256 with SHA-256.
+    EcdsaP256 = 4,
+    /// OpenSSH `ecdsa-sha2-nistp384`: ECDSA on P-384 with SHA-384.
+    EcdsaP384 = 5,
+    /// OpenSSH `ecdsa-sha2-nistp521`: ECDSA on P-521 with SHA-512.
+    EcdsaP521 = 6,
 }
 impl SshKeyType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2725,6 +2741,9 @@ impl SshKeyType {
             Self::Rsa => "SSH_KEY_TYPE_RSA",
             Self::Ed25519 => "SSH_KEY_TYPE_ED25519",
             Self::Mldsa44Ed25519 => "SSH_KEY_TYPE_MLDSA44_ED25519",
+            Self::EcdsaP256 => "SSH_KEY_TYPE_ECDSA_P256",
+            Self::EcdsaP384 => "SSH_KEY_TYPE_ECDSA_P384",
+            Self::EcdsaP521 => "SSH_KEY_TYPE_ECDSA_P521",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2734,13 +2753,16 @@ impl SshKeyType {
             "SSH_KEY_TYPE_RSA" => Some(Self::Rsa),
             "SSH_KEY_TYPE_ED25519" => Some(Self::Ed25519),
             "SSH_KEY_TYPE_MLDSA44_ED25519" => Some(Self::Mldsa44Ed25519),
+            "SSH_KEY_TYPE_ECDSA_P256" => Some(Self::EcdsaP256),
+            "SSH_KEY_TYPE_ECDSA_P384" => Some(Self::EcdsaP384),
+            "SSH_KEY_TYPE_ECDSA_P521" => Some(Self::EcdsaP521),
             _ => None,
         }
     }
 }
 /// Noise handshakes and transports of device-to-device sync and of the browser
 /// extension. Every pattern uses Curve25519, ChaCha20-Poly1305 and SHA-256;
-/// KK_HFS and XX_HFS_PSK3 add ML-KEM-1024, which snow names Kyber1024. A
+/// KK_HFS, XX_HFS and XX_HFS_PSK3 add ML-KEM-1024, which snow names Kyber1024. A
 /// handshake is a stream session: stream_open starts it, the requests below
 /// that take its handle drive it, and stream_close releases it and wipes its
 /// keys.
@@ -2764,6 +2786,8 @@ pub enum NoisePattern {
     /// pairing stays sealed against a quantum computer also to whoever later
     /// learns the pre-shared key.
     XxHfsPsk3 = 4,
+    /// Noise_XXhfs_25519+Kyber1024_ChaChaPoly_SHA256: browser XX with ML-KEM-1024.
+    XxHfs = 5,
 }
 impl NoisePattern {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2777,6 +2801,7 @@ impl NoisePattern {
             Self::KkHfs => "NOISE_PATTERN_KK_HFS",
             Self::Xx => "NOISE_PATTERN_XX",
             Self::XxHfsPsk3 => "NOISE_PATTERN_XX_HFS_PSK3",
+            Self::XxHfs => "NOISE_PATTERN_XX_HFS",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2787,6 +2812,7 @@ impl NoisePattern {
             "NOISE_PATTERN_KK_HFS" => Some(Self::KkHfs),
             "NOISE_PATTERN_XX" => Some(Self::Xx),
             "NOISE_PATTERN_XX_HFS_PSK3" => Some(Self::XxHfsPsk3),
+            "NOISE_PATTERN_XX_HFS" => Some(Self::XxHfs),
             _ => None,
         }
     }
@@ -2958,6 +2984,9 @@ impl PublicKeyKind {
 pub enum PasskeyAlgorithm {
     Unspecified = 0,
     Es256 = 1,
+    Es384 = 2,
+    MlDsa44 = 3,
+    MlDsa65 = 4,
 }
 impl PasskeyAlgorithm {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2968,6 +2997,9 @@ impl PasskeyAlgorithm {
         match self {
             Self::Unspecified => "PASSKEY_ALGORITHM_UNSPECIFIED",
             Self::Es256 => "PASSKEY_ALGORITHM_ES256",
+            Self::Es384 => "PASSKEY_ALGORITHM_ES384",
+            Self::MlDsa44 => "PASSKEY_ALGORITHM_ML_DSA_44",
+            Self::MlDsa65 => "PASSKEY_ALGORITHM_ML_DSA_65",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2975,6 +3007,9 @@ impl PasskeyAlgorithm {
         match value {
             "PASSKEY_ALGORITHM_UNSPECIFIED" => Some(Self::Unspecified),
             "PASSKEY_ALGORITHM_ES256" => Some(Self::Es256),
+            "PASSKEY_ALGORITHM_ES384" => Some(Self::Es384),
+            "PASSKEY_ALGORITHM_ML_DSA_44" => Some(Self::MlDsa44),
+            "PASSKEY_ALGORITHM_ML_DSA_65" => Some(Self::MlDsa65),
             _ => None,
         }
     }
@@ -2984,6 +3019,9 @@ impl PasskeyAlgorithm {
 pub enum PasskeyKeyProfile {
     Unspecified = 0,
     EcP256 = 1,
+    EcP384 = 2,
+    MlDsa44 = 3,
+    MlDsa65 = 4,
 }
 impl PasskeyKeyProfile {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2994,6 +3032,9 @@ impl PasskeyKeyProfile {
         match self {
             Self::Unspecified => "PASSKEY_KEY_PROFILE_UNSPECIFIED",
             Self::EcP256 => "PASSKEY_KEY_PROFILE_EC_P256",
+            Self::EcP384 => "PASSKEY_KEY_PROFILE_EC_P384",
+            Self::MlDsa44 => "PASSKEY_KEY_PROFILE_ML_DSA_44",
+            Self::MlDsa65 => "PASSKEY_KEY_PROFILE_ML_DSA_65",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3001,6 +3042,9 @@ impl PasskeyKeyProfile {
         match value {
             "PASSKEY_KEY_PROFILE_UNSPECIFIED" => Some(Self::Unspecified),
             "PASSKEY_KEY_PROFILE_EC_P256" => Some(Self::EcP256),
+            "PASSKEY_KEY_PROFILE_EC_P384" => Some(Self::EcP384),
+            "PASSKEY_KEY_PROFILE_ML_DSA_44" => Some(Self::MlDsa44),
+            "PASSKEY_KEY_PROFILE_ML_DSA_65" => Some(Self::MlDsa65),
             _ => None,
         }
     }

@@ -8,7 +8,7 @@ read the messages of [`fixtures/`](fixtures/).
 ```
 extension ⇄ native messaging ⇄ keyguard-browser-host ⇄ CLI agent socket ⇄ agent ⇄ app
 extension ⇄ WebSocket (127.0.0.1) ⇄ agent ⇄ app
-    └──────────────── Noise_XX_25519_ChaChaPoly_SHA256, end to end ────────────────┘
+    └──────────────── Noise XX or XXhfs, end to end ────────────────┘
 ```
 
 On both paths, the host and the agent relay Noise frames without reading them.
@@ -155,7 +155,7 @@ The agent:
 Messages:
 
 - A binary message is one Noise frame of 1 to 65,535 bytes, in either
-  direction. The suite ID frame comes first, as over native messaging.
+  direction. The suite selection frame comes first, as over native messaging.
 - A text message is a JSON control message. The agent ignores every text
   message from the extension.
 - No message is over 65,535 bytes.
@@ -206,27 +206,89 @@ WebSocket off in the app ends the WebSocket sessions only.
 
 The frames of a session, in order:
 
-1. Extension → app: one byte, `0x03`, the suite ID.
+1. Extension → app: the [suite selection frame](#selection).
 2. The three handshake messages.
 3. Noise transport messages, in both directions.
 
 ### Suite ID
 
-The app accepts only `0x03`. On any other value it ends the session without a
-reply. A future suite gets a new ID and a new prologue version.
+| ID     | Noise protocol                                  | Prologue prefix           |
+| ------ | ----------------------------------------------- | ------------------------- |
+| `0x03` | `Noise_XX_25519_ChaChaPoly_SHA256`              | `"keyguard-browser/v1\n"` |
+| `0x06` | `Noise_XXhfs_25519+Kyber1024_ChaChaPoly_SHA256` | `"keyguard-browser/v3\n"` |
+
+The app closes on an unknown selection without a reply. Suite `0x06`
+adds ephemeral ML-KEM-1024 to X25519. The Noise library calls the KEM
+`Kyber1024` in the protocol name. This hybrid exchange protects recorded
+sessions against future quantum decryption. All suites authenticate
+static X25519 keys. Suite `0x06` also requires mutual ML-DSA-87 proofs
+and a verified signing-key pin before run authorization.
+
+#### Selection
+
+The `suites` list in the [registry](vectors/suites.json) defines the browser
+suites in preference order. The `replacements` cases use a test-only suite
+to check offer ordering and upgrade frames. IDs are opaque. Generation 1
+is classical. Generation 3 combines hybrid key exchange with signed
+identities. Only enabled suites may be offered or used. Browser ID `0x05`
+is reserved for the retired generation 2 prototype. Native Noise pattern 5
+(`XX_HFS`) remains the key exchange for browser suite `0x06`.
+
+Each suite names an identity profile. All suites at one generation must
+use the same profile. A replacement can reuse an enrolled identity only
+when the profile and pinned keys match. Both peers still verify fresh
+proofs. A new profile requires explicit enrollment before access.
+
+1. Start on the last successful suite if enabled and at or above the
+   pairing's minimum. Otherwise use an enabled suite at the minimum, or a
+   stronger one if necessary. New pairings start discovery on generation 1
+   and select the strongest mutually supported suite before pairing.
+2. Exchange `supported_suites` in the encrypted [hello](#hello) on **every**
+   connection. Each list contains 1 to 16 distinct integer IDs in 1..255,
+   including the current suite. Ignore unknown IDs for selection. Choose the
+   highest common generation at least as strong as the current suite. Break
+   ties in the order of the extension's offer, even if the app lists them
+   differently. The extension independently checks the
+   app's `selected_suite`. A disagreement or incomplete reply ends the session.
+3. If the choice differs, this connection is discovery-only. The app skips
+   pairing lookup, reports `paired: false` and `vault: "locked"`, and refuses
+   all further operations. The extension ignores these placeholders and
+   reconnects on the same transport and origin, checking the same app key.
+   No token, pairing request or vault operation goes over discovery.
+4. A direct connection sends one suite byte. An upgrade reconnect sends
+   `00 || selected || N || extension IDs || M || app IDs`, one byte per
+   field or ID, where N and M count the IDs. Preserve both offers exactly.
+   For example, upgrading from XX with both lists [6, 3] sends
+   `00 06 02 06 03 02 06 03`. Both peers bind that entire frame between
+   the suite prefix and origin in the new Noise prologue. The frame is
+   visible to relays. The app checks its own list and recomputes the choice.
+   The final encrypted hello must repeat both lists and the choice. There is
+   at most one upgrade reconnect per discovery.
+5. A peer predating lists omits both response fields. Only suite `0x03`
+   permits this, subject to the pairing's stored minimum. A client without
+   a list gets no list or selection in the reply.
+
+A failed handshake, changed key, timeout or invalid negotiation never lowers
+the minimum. For a pinned app, persist the higher minimum before reconnecting.
+If storage fails, the running worker retains the agreement and retries the
+write before opening another session for that pin. An unpaired key remains
+provisional until the user confirms the final code. The offer binding ends
+after the agreed hello. Retry after a negotiation failure can refresh stale
+offers at the same minimum with the same key. After a provisional key
+mismatch, explicit Retry restarts discovery only on that transport.
 
 ### Parameters
 
-|                       |                                                       |
-| --------------------- | ----------------------------------------------------- |
-| Protocol name         | `Noise_XX_25519_ChaChaPoly_SHA256`, Noise revision 34 |
-| Initiator             | the extension                                         |
-| Responder             | the app                                               |
-| Prologue              | `"keyguard-browser/v1\n" \|\| origin`                 |
-| Handshake payloads    | empty                                                 |
-| Largest Noise message | 65,535 bytes                                          |
+|                       |                                                    |
+| --------------------- | -------------------------------------------------- |
+| Protocol name         | See [Suite ID](#suite-id).                         |
+| Initiator             | the extension                                      |
+| Responder             | the app                                            |
+| Prologue              | Suite prefix, optional upgrade frame, then origin. |
+| Handshake payloads    | empty                                              |
+| Largest Noise message | 65,535 bytes                                       |
 
-The prologue starts with 20 bytes, ending in `0x0a`, followed by the extension
+The 20-byte prefix ends in `0x0a`. After any upgrade frame comes the extension
 origin, with no terminator. Over native messaging:
 
 - **Chromium browsers:** `chrome-extension://<id>/`, where `<id>` is 32 letters
@@ -249,6 +311,51 @@ constant for any `safari-web-extension` header.
 The app takes the origin from the host or the agent, which take it from the
 browser. If the two sides disagree, the initiator fails to decrypt message 2.
 
+### Signed identities (suite `0x06`)
+
+Both sides complete XXhfs with empty payloads. Before any JSON messages,
+exchange three encrypted Noise transport records. Each occupies exactly
+one frame without a fragmentation byte. Preserve X25519 pin checks before
+message 3. The extension keeps its handshake timer running through the
+app proof. The app allows at most 20 seconds for this exchange.
+
+1. Extension → app sends `E = mode || extension_signing_key || extension_ids`.
+   The mode byte is 0 for new, 1 for migrating and 2 for an enrolled pin.
+2. App → extension sends `A || app_signature`, where
+   `A = app_signing_key || app_ids`.
+3. Extension → app sends `extension_signature` after checking the app's
+   proof and any existing pin. The app verifies it before reading JSON.
+
+Keys are 2,592 bytes and signatures are 4,627 bytes
+([FIPS 204, Table 2](https://nvlpubs.nist.gov/nistpubs/fips/nist.fips.204.pdf#page=26)).
+Each list takes the remaining 1–16 bytes of its identity hello. Check
+the same offer rules as discovery. The JSON `hello` must repeat both
+lists, and the extension checks the selection before any further request.
+Missing, invalid or out-of-order proof records end the session.
+
+Let `h` be the completed [Noise handshake hash](https://noiseprotocol.org/noise.html#channel-binding).
+Use the exact origin bytes of the prologue. The transport byte is 0 for
+native messaging and 1 for WebSocket. All numbers occupy one byte except
+the unsigned big-endian origin length. N and M count the IDs in E and A.
+
+```
+T   = SHA-256("keyguard-browser-identity/v1\n" || 06 || 02 || transport ||
+              uint16be(origin_length) || origin || h ||
+              extension_static || app_static || N || E || M || A)
+msg = "keyguard-browser-proof/v1\n" || role || T
+pin = SHA-256("keyguard-browser-keys/v1\n" || extension_signing_key || app_signing_key)
+```
+
+Use pure ML-DSA-87 with empty context and hedged signing. Sign `msg` with
+role 0 for the app and 1 for the extension. The [shared vector](vectors/identity.json)
+uses mode 1, native messaging and lists [6, 3]. Its example app signature
+is for verification. Fresh signatures vary.
+
+In modes 0 and 1, or without a confirmed record, answer `hello` with
+`paired: false` and `vault: "locked"`. Allow only pairing and cancellation.
+Mode 2 can resume only with matching keys. Changed pins block access.
+Each reconnect requires fresh proofs even with a live run token.
+
 ### Keys
 
 - The extension creates one X25519 static key pair on install. It keeps the key
@@ -259,6 +366,11 @@ browser. If the two sides disagree, the initiator fails to decrypt message 2.
 - An extension keeps a stored record of a later format as it is: it neither
   uses nor replaces it, and starts no session.
 - The app has one static key pair, shared by all extensions.
+- Each installation creates an independent random 32-byte browser signing
+  seed when first using suite `0x06`. The extension stores it in its
+  IndexedDB. The desktop app stores it alongside the local X25519 private
+  key so it can authenticate while locked. Both are readable to a process
+  with access to the corresponding files. These keys never sync.
 - The extension keeps the [run token](#run-tokens) of each transport in
   `storage.session`, restricted to its own pages, never in the profile. The
   app keeps only a digest, in memory.
@@ -314,27 +426,28 @@ Threats to the WebSocket transport:
 
 ### Handshake
 
-| Message            | Tokens         | Length |
-| ------------------ | -------------- | ------ |
-| 1, extension → app | `e`            | 32     |
-| 2, app → extension | `e, ee, s, es` | 96     |
-| 3, extension → app | `s, se`        | 64     |
+| Message            | XX tokens      | Bytes | XXhfs tokens          | Bytes |
+| ------------------ | -------------- | ----- | --------------------- | ----- |
+| 1, extension → app | `e`            | 32    | `e, e1`               | 1600  |
+| 2, app → extension | `e, ee, s, es` | 96    | `e, ee, ekem1, s, es` | 1680  |
+| 3, extension → app | `s, se`        | 64    | `s, se`               | 64    |
 
 - A handshake message with a payload ends the session.
 - **Pinned app key.** A paired extension compares the app's static key with the
   key it pinned. It does this after reading message 2 and before writing
   message 3. On a mismatch, it doesn't send message 3, ends the session and tells
   the user. It pairs again only when the user asks.
-- An unpaired extension accepts the app's key. Pairing confirms it.
+- An unpaired extension checks the provisional key from [discovery](#selection)
+  before message 3 on the upgraded connection. Pairing confirms the key.
 - A pairing belongs to its origin, so to its transport.
-- If [`hello`](#hello) reports a paired session but the extension pinned no app
+- On suite `0x03`, if [`hello`](#hello) reports a paired session but the extension pinned no app
   key over its transport, the extension replaces its static key once and starts
-  over unpaired. This happens when it couldn't store the pin, or when the user
-  confirmed a WebSocket pairing in the app but not in the browser. Both
-  transports use the key, so the pairing of the other transport ends too.
-- At `hello`, the app looks up the extension's authenticated static key in its pairings.
+  over unpaired only if neither transport has a saved pin. If the other
+  transport has a pin, even an unreadable one, the extension keeps the shared
+  key and asks the user to remove the stale desktop pairing before retrying.
+- At the final `hello`, the app looks up the extension's authenticated static key in its pairings.
   A known key makes a paired session. An unknown key makes an unpaired session,
-  which allows only `hello`, `pair_commit` and `pair_reveal`.
+  which allows only `hello`, `pair_commit`, `pair_reveal` and the signed suite’s `pair_confirm`.
 - While the vault is unlocked, a session is paired only if the vault confirms
   its pairing, see [Storage](#storage). Otherwise it is unpaired, and the
   extension pairs again.
@@ -407,14 +520,14 @@ The plaintext of each transport message is a flags byte followed by data.
 
 ### Gates
 
-| Gate       | Requirement                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| none       | Any session.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| unpaired   | An unpaired session; a paired one gets `invalid_request`.                                                                                                                                                                                                                                                                                                                                                               |
-| paired     | A paired session; an unpaired one gets `unpaired`.                                                                                                                                                                                                                                                                                                                                                                      |
-| authorized | Paired, and the session holds the current [run token](#run-tokens) of its pairing; otherwise `unauthorized`.                                                                                                                                                                                                                                                                                                            |
-| unlocked   | Authorized, and the vault is unlocked; otherwise `vault_locked`.                                                                                                                                                                                                                                                                                                                                                        |
-| approval   | Unlocked, and the user approves the release. An approval window may cover later releases of the same item on the same site to the same run token; locking the vault or a new run token ends it. Items with master-password re-prompt always ask, and the user confirms their identity. A `fill` or `totp` of a handle that isn't matched, or in a frame of another site, always asks, see [`fill`, `totp`](#fill-totp). |
+| Gate       | Requirement                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none       | Any session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| unpaired   | An unpaired session; a paired one gets `invalid_request`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| paired     | A paired session; an unpaired one gets `unpaired`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| authorized | Paired, and the session holds the current [run token](#run-tokens) of its pairing; otherwise `unauthorized`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| unlocked   | Authorized, and the vault is unlocked; otherwise `vault_locked`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| approval   | Unlocked, and the user approves the release. An approval window may cover later releases of the same item on the same site to the same run token; locking the vault or a new run token ends it. Items with master-password re-prompt always ask, and the user confirms their identity. A `totp_step` never asks and returns `not_allowed` if approval is needed. A `fill_card` always asks. A `fill` or `totp` of a handle that isn't matched, or in a frame of another site, always asks, see [`fill`, `totp`](#fill-totp). A `fill_key` in a frame of another site always asks. |
 
 ### Pages and sites
 
@@ -432,15 +545,15 @@ otherwise. An app that doesn't know the field ignores it. The app stores no
 browsing data of such a request:
 
 - The app's request log keeps nothing of it.
-- A release by `fill`, `totp` or `passkey_get` isn't a use, see
+- A release by `fill`, `totp`, `totp_step` or `passkey_get` isn't a use, see
   [`suggest`](#suggest).
 
 What the user saves is stored as usual: the login of `save`, the rule of
 `never_save`, the passkey of `passkey_create`, and the URI that the prompt of
 `fill` or `totp` adds.
 
-Requests that carry it: `suggest`, `search`, `fill`, `totp`, `generate`,
-`list_email_alias_providers`, `create_email_alias`, `save`, `never_save`, `passkey_get`
+Requests that carry it: `suggest_cards`, `fill_card`, `suggest_keys`, `fill_key`, `suggest`, `search`, `fill`, `totp`, `totp_step`, `generate`,
+`list_email_alias_providers`, `create_email_alias`, `save_preview`, `save`, `never_save`, `passkey_get`
 and `passkey_create`.
 
 ### Blocked URIs
@@ -457,28 +570,32 @@ too. A rule of saving only never applies to passkeys.
 
 Gate: none.
 
-| Request field  | Type     |                                                                      |
-| -------------- | -------- | -------------------------------------------------------------------- |
-| `protocol`     | integer  | Highest protocol version the extension speaks. This document is `2`. |
-| `capabilities` | string[] | Optional features the extension uses.                                |
+| Request field      | Type      |                                                                      |
+| ------------------ | --------- | -------------------------------------------------------------------- |
+| `protocol`         | integer   | Highest protocol version the extension speaks. This document is `2`. |
+| `capabilities`     | string[]  | Optional features the extension uses.                                |
+| `supported_suites` | integer[] | Optional enabled IDs for [suite selection](#selection).              |
 
-| Response field | Type                       |                                                             |
-| -------------- | -------------------------- | ----------------------------------------------------------- |
-| `protocol`     | integer                    | The version of this session.                                |
-| `capabilities` | string[]                   | The requested capabilities that the app supports.           |
-| `paired`       | boolean                    | Whether the session is paired, see [Handshake](#handshake). |
-| `vault`        | `"locked"` \| `"unlocked"` |                                                             |
+| Response field     | Type                       |                                                             |
+| ------------------ | -------------------------- | ----------------------------------------------------------- |
+| `protocol`         | integer                    | The version of this session.                                |
+| `capabilities`     | string[]                   | The requested capabilities that the app supports.           |
+| `supported_suites` | integer[]                  | Enabled IDs when the request offered suites.                |
+| `selected_suite`   | integer                    | Agreed ID when the request offered suites.                  |
+| `paired`           | boolean                    | Whether the session is paired, see [Handshake](#handshake). |
+| `vault`            | `"locked"` \| `"unlocked"` |                                                             |
 
 Each side speaks a range of versions, from its lowest to its highest. The app
 answers the lower of the two highest versions, or `not_supported` when that is
 below its lowest. The session uses the answered version until it ends.
 
-| Answer            | The extension                              |
-| ----------------- | ------------------------------------------ |
-| Within its range  | Uses it.                                   |
-| Below its lowest  | Asks the user to update the app.           |
-| Above its highest | Ends the session: the app broke this rule. |
-| `not_supported`   | Asks the user to update the extension.     |
+| Answer            | The extension                                   |
+| ----------------- | ----------------------------------------------- |
+| Within its range  | Uses it.                                        |
+| Below its lowest  | Asks the user to update the app.                |
+| Above its highest | Ends the session: the app broke this rule.      |
+| `not_supported`   | Asks the user to update the extension.          |
+| `security`        | Reports a pairing conflict and waits for Retry. |
 
 A new version is only for a change that an older side would misread. New
 requests, fields and events go behind a capability or as optional fields.
@@ -499,12 +616,22 @@ Capabilities:
 | --------------- | -------------------------------------------------- |
 | `passkeys`      | `passkey_get`, `passkey_create`                    |
 | `save`          | `save`, `never_save`                               |
+| `save_preview`  | `save_preview`                                     |
 | `email_aliases` | `list_email_alias_providers`, `create_email_alias` |
+| `cards`         | `suggest_cards`, `fill_card`                       |
+| `totp_step`     | `totp_step`                                        |
+| `keys`          | `suggest_keys`, `fill_key`                         |
+| `links`         | `list_links`                                       |
 
 A request of a capability missing from the response gets `not_supported`.
 
-If `paired` is `false` while the extension holds a pairing, the app removed it.
-The extension forgets the pairing and its run token, and offers to pair again.
+After [suite selection](#selection), `paired: false` on generation 1
+makes the extension forget the pairing and run token. On generation 3 it
+can also mean enrollment is incomplete or the unlocked vault no longer
+confirms the pairing. Forget the run token, retain the pin and minimum,
+and offer a new comparison. An `unpaired` response mid-session requires a
+new signed handshake so both sides agree on the comparison purpose.
+An explicit `revoked` event also removes the local pairing.
 
 If `paired` is `true`, the extension sends [`authorize`](#authorize) with the
 run token it kept in this run of the browser. Without one, or after
@@ -516,9 +643,16 @@ with `update_required`. The extension keeps its key and its pinned app key and
 asks the user to update the desktop app. The same error applies if a session
 first encounters the format when the vault unlocks.
 
-### `pair_commit`, `pair_reveal`
+### `pair_commit`, `pair_reveal`, `pair_confirm`
 
 Gate: unpaired. The app always prompts, see [Pairing](#8-pairing).
+
+For suite `0x06`, while `pair_reveal` is outstanding, the extension sends
+`pair_confirm {nonce: app_nonce}` once the user confirms the matching
+code in the browser. The app accepts the exact pending app nonce once,
+responding without fields. It commits only after both confirmations,
+waiting up to one minute after desktop approval for the browser. Other
+suites reject this request.
 
 | `pair_commit` field | Type                       |                                             |
 | ------------------- | -------------------------- | ------------------------------------------- |
@@ -609,6 +743,22 @@ the unlocked vault doesn't confirm the session's pairing, `unpaired`. A second
 `unlock` while the prompt is open gets `busy`. The session's passkey requests
 that wait for the vault share this prompt.
 
+### Item icons
+
+`suggest`, `search`, `list_links`, `suggest_cards` and `suggest_keys` accept
+`include_icons` (optional boolean, default false). When true, each item may
+carry an `icon` object with either or both of these fields.
+
+- `predefined` is the case-sensitive KeePass icon name, such as `World`.
+  The automatic choice (`Key`) is omitted.
+- `png` is a static PNG, at most 64 × 64 pixels and 2,048 bytes, in standard
+  padded Base64. Only the portable preview travels, never a database UUID.
+
+Use the image first, then the predefined icon, then the usual site or type
+fallback. Ignore invalid images and unknown names. Older apps may ignore
+the request flag. If a response exceeds the message limit, the app retries
+encoding without icons. Icons stay in extension UI and need no remote lookup.
+
 ### `suggest`
 
 Gate: unlocked. No prompt.
@@ -638,7 +788,7 @@ empty `kinds`, `items` is empty: the response tells only `blocked` and
 `save_blocked`.
 
 Items used on this device come first, most recent use first. A use is a
-release by `fill` or `totp`, another autofill by the app, or a passkey
+release by `fill`, `totp` or `totp_step`, another autofill by the app, or a passkey
 sign-in. A request of a [private window](#private-windows) makes no use. The
 other items follow: the best match first, then the logins of `"passkey"`. The
 50 are taken after this order.
@@ -659,6 +809,7 @@ other items follow: the best match first, then the logins of `"passkey"`. The
 | `matched`         | boolean?   | A URI of the item matches the page, as for [`search`](#search). Absent from older apps: the extension treats it as `true`.                 |
 | `uris`            | string[]?  | The item's URIs, in order, at most 5. The app leaves out URIs over 1024 characters. Absent when it lists none.                             |
 | `uri_count`       | integer?   | How many URIs the item has, when more than `uris` lists. Absent otherwise.                                                                 |
+| `regex_uris`      | integer[]? | Zero-based indices in `uris` of regular expression rules. The popup only copies these. Absent when none or on older apps.                  |
 | `folder`          | string?    | The name of the item's folder. Absent when it has none.                                                                                    |
 | `revision_date`   | string?    | When the item last changed, as an ISO-8601 instant.                                                                                        |
 
@@ -689,24 +840,159 @@ username or URI host holds `query`, ignoring case. Those that match the page
 come first, then those whose name starts with `query`, then the rest. Each
 group is sorted by name.
 
-An item is a `suggest` item without `passkeys`, `last_used`, `uris`,
-`uri_count`, `folder` or `revision_date`, and `matched` is always present:
+An item is a `suggest` item without `passkeys`, `last_used`, `folder` or
+`revision_date`. The same limits apply to `uris` and `uri_count`. Older apps
+omit both fields from search results. `matched` is always present.
 
 | Item field | Type    |                                                                                                                                                     |
 | ---------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `matched`  | boolean | A URI of the item matches the page by the app's URI match rules. A name alike the page doesn't count. On an `http` page, see [Handles](#7-handles). |
 
+### `list_links`
+
+Gate: unlocked. Capability: `links`.
+
+The toolbar popup requests links independently of a page, including from a
+new tab. It sends no page URL. This read issues no handles and records no use.
+
+| Request field | Type     |                                                            |
+| ------------- | -------- | ---------------------------------------------------------- |
+| `query`       | string?  | As for `search`. Omit to list favorites.                   |
+| `offset`      | integer? | Number of results to skip, starting at zero. Default is 0. |
+
+| Response field | Type    |                                                      |
+| -------------- | ------- | ---------------------------------------------------- |
+| `items`        | link[]  | Up to 50 logins, sorted by name, ignoring case.      |
+| `truncated`    | boolean | More results follow. Add the item count to `offset`. |
+
+Each link contains `name` (string), `uris` (string array) and an optional
+[`icon`](#item-icons). The app
+lists up to five distinct HTTP or HTTPS addresses in saved order, skipping
+regular expressions, addresses with embedded credentials and addresses over
+1024 characters. Only logins with a destination are listed. The same
+visibility rules as `search` apply. With a query, the name, username or URI
+host must match as in `search`, including logins outside favorites.
+
+### `suggest_cards`, `fill_card`
+
+Both require the `cards` capability. The request carries the top page's
+`origin`, a `targets` object, and optionally [`private_window`](#private-windows).
+The keys of `targets` are the fields requested. Each value is the exact HTTPS
+origin receiving that field, identified by the browser. The top page and
+all recipients must use HTTPS and pass the [blocked URI](#blocked-uris) check.
+
+- `number` is required. It may go to the merchant or its payment provider.
+- `month` and `year` must share one origin. A combined expiry requests both.
+  The merchant may host expiry even when the provider hosts the number.
+- Expiry and `code` (security code) may go to the number's origin or a
+  provider frame on the same registrable domain and port. The merchant
+  may receive the code only if it also receives the number. For expiry or
+  code on a different origin from the number, the extension requires explicit
+  card autocomplete tokens on both the number and those fields.
+- `name` (cardholder) and `brand` (network) may go to the merchant or the
+  number's origin. The extension splits names and segmented numbers only
+  within the document receiving that value.
+
+`suggest_cards` requires an unlocked vault. The optional integer `offset`
+defaults to zero and must be nonnegative. The response lists up to 50
+`items`, with `truncated` set when more remain. Each item has an opaque
+`handle`, the four digits `last4` and an optional `brand`. The app lists
+vault favorites first.
+
+The toolbar popup sends `include_details: true` to request an optional
+`details` object with the vault item's `title`, display name of the
+`account`, optional `folder` and ISO-8601 `revision_date`. The inline menu
+omits this flag and never receives these labels. Neither suggestion includes
+the full number, cardholder name, expiry or security code. The popup
+filters loaded results by brand, final digits and, when available, title.
+
+Cards are independent of login URI matches. The app excludes hidden profiles,
+archived and deleted items, collections that hide passwords, and cards without
+a 12–19 digit number after removing spaces and hyphens. Before pagination
+and again before and after fill approval, the app requires a valid expiry
+month and year. Cards are valid through the end of that month in the
+desktop's local time. If present, the start date must also be valid and
+its month must have begun. Two-digit years represent 2000–2099.
+
+`fill_card` requires approval and the selected `handle`. The app asks for
+each fill, showing the merchant and the fields available for each recipient.
+After approval it rechecks the vault, item and sites. The response contains
+`number` as digits and only the other requested, available fields, all strings.
+The extension rechecks the documents and controls, sends each document only
+its fields, and never submits the form. It checks up to six levels of visible
+frames. Each ancestor must belong to the merchant or the payment provider.
+Replacing an ancestor invalidates the fill. Card fills follow the private-window
+request log rule and don't update login usage.
+
+### `suggest_keys`, `fill_key`
+
+Capability: `keys`. Public keys of SSH and GPG key items, for the forms that
+register a key, such as GitHub's "Add new SSH key".
+
+`suggest_keys`: gate unlocked. No prompt.
+
+| Request field    | Type               |                                                              |
+| ---------------- | ------------------ | ------------------------------------------------------------ |
+| `url`            | string             | As for `suggest`.                                            |
+| `kind`           | `"ssh"` \| `"gpg"` | The key the field takes. Any other value: `invalid_request`. |
+| `private_window` | boolean?           | `true` for a page of a [private window](#private-windows).   |
+
+| Response field | Type    |                                                         |
+| -------------- | ------- | ------------------------------------------------------- |
+| `blocked`      | boolean | The page is [blocked](#blocked-uris); `items` is empty. |
+| `truncated`    | boolean | There are more than 50 keys.                            |
+| `items`        | key[]   | At most 50.                                             |
+
+The items are the SSH key items with a public key, or the GPG key items with
+an armored public key, of the accounts the user didn't hide, and not in the
+trash or the archive. Keys match no page: every page that isn't blocked gets
+the same list. Favorites come first, then the rest, each sorted by name,
+ignoring case.
+
+| Key field     | Type     |                                                                                         |
+| ------------- | -------- | --------------------------------------------------------------------------------------- |
+| `handle`      | string   | See [Handles](#7-handles).                                                              |
+| `name`        | string   |                                                                                         |
+| `account`     | string   | The account the item belongs to, for display.                                           |
+| `fingerprint` | string?  | The key's fingerprint as the app shows it, such as `SHA256:…`. Absent when it has none. |
+| `reprompt`    | boolean  | Releasing it always prompts.                                                            |
+| `favorite`    | boolean? | `true` when the item is a favorite. Absent otherwise.                                   |
+
+`fill_key`: gate approval. The request has the fields of [`fill`](#fill-totp),
+without `totp`, and a `handle` from `suggest_keys`. Its `url` must be on the
+site of the request that issued the handle, and not be blocked; otherwise
+`not_allowed`.
+
+The prompt treats a key as a login that matches the page: an approval window
+may cover later fills of the same key on the same site. A frame of another
+site, and an item with master-password re-prompt, always ask.
+
+| Response field | Type   |                                                                     |
+| -------------- | ------ | ------------------------------------------------------------------- |
+| `public_key`   | string | The OpenSSH public key line, or the ASCII-armored public key block. |
+| `name`         | string | The item's name, for the form's title field.                        |
+
+An item that is gone, that moved to the trash, the archive or a hidden
+account, or that has no public key any more gets `invalid_request`. If the
+public key changed, or the item got master-password re-prompt, while the user
+was asked: `not_allowed`.
+
+The extension writes `public_key` into the field of the inline menu, and
+`name` into an empty title field of its form. It never submits the form. A key
+fill follows the private-window rule of the request log and isn't a use, see
+[`suggest`](#suggest).
+
 ### `fill`, `totp`
 
 Gate: approval.
 
-| Request field    | Type     |                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `handle`         | string   | An item handle from `suggest` or `search`.                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `url`            | string   | The URL to fill, from the sender. It must be on the same [site](#pages-and-sites) as the URL of the request that issued the handle, and not be [blocked](#blocked-uris); otherwise `not_allowed`.                                                                                                                                                                                                                                                           |
-| `top_origin`     | string?  | The origin of the tab's top frame, such as `https://example.com`, when the frame of `url` has another origin. The background takes it from the browser, never from page content: from the tab's URL or, when that isn't `http` or `https`, from the sender of a message of the top frame's content script, as for an `about:blank` popup. It sends no `fill` or `totp` when neither tells. Anything but an `http` or `https` origin gets `invalid_request`. |
-| `private_window` | boolean? | `true` for a page of a [private window](#private-windows).                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `totp`           | boolean? | `fill` only: `true` asks for the item's current one-time password too, see the `fill` response. The `totp` request ignores it.                                                                                                                                                                                                                                                                                                                              |
+| Request field    | Type     |                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handle`         | string   | An item handle from `suggest` or `search`.                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `url`            | string   | The URL to fill, from the sender. It must be on the same [site](#pages-and-sites) as the URL of the request that issued the handle, and not be [blocked](#blocked-uris); otherwise `not_allowed`.                                                                                                                                                                                                                                                                       |
+| `top_origin`     | string?  | The origin of the tab's top frame, such as `https://example.com`, when the frame of `url` has another origin. The background takes it from the browser, never from page content: from the tab's URL or, when that isn't `http` or `https`, from the sender of a message of the top frame's content script, as for an `about:blank` popup. It sends no `fill`, `totp` or `fill_key` when neither tells. Anything but an `http` or `https` origin gets `invalid_request`. |
+| `private_window` | boolean? | `true` for a page of a [private window](#private-windows).                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `totp`           | boolean? | `fill` only: `true` asks for the item's current one-time password too, see the `fill` response. The `totp` request ignores it.                                                                                                                                                                                                                                                                                                                                          |
 
 A frame of another site, whose `top_origin` isn't on the site of `url`:
 
@@ -736,6 +1022,18 @@ A handle that isn't matched, see [Handles](#7-handles):
 | `username` | string? |                                                                                                                                                                                                                |
 | `password` | string? |                                                                                                                                                                                                                |
 | `totp`     | string? | The item's current one-time password, when the request has `totp: true`, the item has a TOTP and the user turned on **Auto-copy one-time passwords**. The extension copies it to the clipboard after the fill. |
+
+The optional `totp_step` request uses the same fields and response as `totp`.
+It follows a successful password fill in the same tab and HTTPS origin
+within 2 minutes, once, in the top frame only. The extension requests it
+only with the `totp_step` capability and the option enabled. The app
+requires HTTPS, no `top_origin`, a matching item and existing approval
+coverage. It returns `not_allowed` if a prompt would be needed. If the
+code expires within 3 seconds or the generator has already rounded into
+the next period, the app waits for the boundary and rechecks approval.
+If the final code would require another wait, the app returns `not_allowed`.
+The extension never retries a failed step with an interactive request.
+The request log groups these requests with manual one-time password fills.
 
 `totp` response: `code`, string.
 
@@ -789,6 +1087,17 @@ Closing the inline menu stops the fill. The extension still awaits a creation
 already sent while the tab remains on the origin, so it can offer that
 address again. It keeps the address in memory for up to five minutes in
 that tab and origin, until lock or disconnect.
+
+### `save_preview`
+
+Gate: unlocked. Capability: `save_preview`.
+
+The save bar sends the submitted page's `url` and `username` (strings) and
+optional `private_window`. It sends neither password. The response contains
+only an optional [`icon`](#item-icons) for a single eligible update match,
+using the same URI and username rules as `save`. A blocked page, empty
+username or ambiguous match gets no icon. This read opens no window, issues
+no handle and does not select the target of a later `save`.
 
 ### `save`
 
@@ -914,7 +1223,11 @@ checks:
 
 - An empty `pubKeyCredParams` means ES256 (`-7`) and RS256 (`-257`), as
   WebAuthn says. If the app supports none of the resulting list, it answers
-  `not_supported`. This version supports ES256.
+  `not_supported`. This build creates ES256 passkeys. It can also sign in
+  with existing ES384 (`-35`), ML-DSA-44 (`-48`) and ML-DSA-65 (`-49`)
+  passkeys. ML-DSA requires a PKCS#8 seed, optionally accompanied by the
+  matching expanded key. The app encodes raw ML-DSA signatures and DER
+  ECDSA signatures as base64url.
 - The app opens a window where the user picks the login that stores the
   passkey. The user can add a login there first.
 - An `attestation` that WebAuthn doesn't know counts as `"none"`, the default.
@@ -988,7 +1301,12 @@ extension send `cancel` for the request.
 ## 6. Events
 
 The app sends `vault` to an authorized session after its authorization reply.
-That reply includes the current vault state. The other events go to paired sessions.
+When authorization finishes with the vault locked, the reply reports
+`locked` even if the vault unlocks before the app sends it. A subsequent
+`vault` event reports
+`unlocked` only after the vault confirms the pairing and any required
+suite upgrade. A new lock takes effect immediately. The other events go to
+paired sessions.
 
 | Event      | Fields                              |                                                                                                  |
 | ---------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -1000,6 +1318,10 @@ That reply includes the current vault state. The other events go to paired sessi
 
 - A handle is an opaque string of at most 64 characters.
 - The app creates handles at random for each session. They die with the session.
+- A card handle binds the account, item and revision to the merchant origin,
+  exact field-to-origin mapping and private-window flag. Only `fill_card` accepts it.
+- A key handle binds the account, item and kind to the [site](#pages-and-sites)
+  of the request that issued it. Only `fill_key` accepts it.
 - An item handle is bound to its account, item and [site](#pages-and-sites),
   and to whether the item matched the page. A handle from `suggest` or
   `search` is matched when its item's `matched` is `true`. A `fill` or `totp`
@@ -1055,6 +1377,14 @@ okm  = HKDF-SHA256(salt = h, ikm = "" (0 bytes), info = info, length = 4)
 code = big-endian uint32(okm) mod 1,000,000, as 6 decimal digits with leading zeros
 ```
 
+On suite `0x06`, substitute `T` for `h` in all codes, including run
+confirmation. For a new pairing insert `enroll-` after `keyguard-browser-`
+in both pairing domain strings. For an existing pairing use `migrate-`
+instead. Both transports require `pair_confirm` and desktop approval.
+Migration preserves the pairing ID and name and issues a new token.
+The user's comparison establishes trust in the signing keys. Possession
+of the old X25519 key or run token alone cannot enroll a new key.
+
 HKDF is RFC 5869. This is the derivation of
 `feature/p2p-sync/.../enroll/SasDerivation.kt` with an empty PSK and the browser's
 own domain strings; as there, the committing side's nonce comes last. The
@@ -1101,9 +1431,62 @@ static key and origin. A process that can write the user's files can add an
 outside record, but while the vault is unlocked, that record pairs nothing. A
 new or reset vault confirms no pairing, so each extension pairs again.
 
+Each record carries a `minimumSecurityGeneration`. A missing legacy policy
+means 1. Read the prototype's `hybridRequired: true` and explicit generation
+2 records as a minimum of 2. A browser with this minimum starts directly
+on suite `0x06` and requires verification before access. Never offer the
+retired suite or lower the minimum. Schemas 2 and 3 require an explicit
+recognized generation on each pairing. An unreadable policy blocks access.
+The extension's `lastSuccessfulSuite` is a hint and cannot override the
+minimum. Update it after enrollment or a successful paired `hello` on
+a replacement suite. Keep it unchanged during discovery.
+
+For a stronger suite using the same verified identity, the extension saves
+the higher minimum before reconnecting and retains the pin. The desktop
+raises the outside minimum when authorizing the run, then reconciles
+the vault before reporting it unlocked. A run authorized while locked
+reconciles the vault on its first unlocked check.
+
+Only a verified enrollment can upgrade the desktop pairing to generation 3.
+A run token alone cannot authorize the upgrade. Both records constrain the
+session. Raising the minimum retires sessions below it for that pairing.
+An outside write can report failure after reaching disk. Before serving
+another request, check the published minimum again. If the pairing list
+is unreadable, refuse access and preserve both copies until it can be read.
+
+Generation 3 uses schema 3. The first use of the extension signing seed
+upgrades the shared record for both transports, even before confirmation.
+The desktop versions each pairing list as a whole. An earlier build that
+rejects the schema loses access to the entire list on rollback.
+
+Each side stores the Base64 signing pin
+alongside the existing X25519 binding. The extension stores a pending
+minimum before reconnecting for migration. Only a confirmed code and
+successful desktop commit let it replace that pending state with a pin.
+The app writes a pending outside record after approval, then the vault
+record, then finalizes the outside record. Pending records block weaker
+suites and cannot authorize runs. On interruption, compare a fresh code
+with the same keys. A different signing pin, including for a pending record,
+gets `security` at `hello`. Never rotate a shared key to repair this state.
+Bind the grant to the pin as well as the extension static key and origin.
+The signed approval is valid only for the vault session and pairing records
+present before the prompt. Recheck both under the pairing lock. A pending
+row remains removable in settings without authorizing any session. Records
+with the same extension key and origin but conflicting IDs or signing pins
+also appear as removable conflicts while unlocked. If the
+desktop signing key is unavailable, remove all affected pairings before
+creating another key. If the extension loses its signing seed, an explicit
+reset replaces it and removes its signed and pending pins in one write.
+It preserves the X25519 key and other pairings. Resetting a damaged pin
+removes only its transport's record. The extension checks the stored X25519
+public key against the private key on load. Replacing an unreadable or
+inconsistent X25519 key pair resets both transports. The extension explains the scope before each reset,
+rechecks the damage before writing, and never resets an unknown schema.
+Remove the corresponding desktop records before comparing new codes.
+
 No field stores the transport: the form of the origin tells it.
 
-- Pairing writes the vault's record first. If either write fails, pairing fails.
+- On generation 1, pairing writes the vault's record first. If either write fails, pairing fails.
 - Removing a pairing needs an unlocked vault. It deletes the vault's record
   first, then the outside one. If a delete fails and the outside record is
   still there or can't be read, the app keeps the vault's record and removal
@@ -1192,6 +1575,12 @@ and errors through a protocol session. Add a separate snapshot for each later
 protocol version. Each side's tests replay the snapshot of every version in its
 range; a version in the range without a snapshot fails them.
 
+[`vectors/noise_xx_hfs.json`](vectors/noise_xx_hfs.json) fixes the hybrid
+suite ID, origin, prologue and first message using the NIST ACVP test 51
+ML-KEM-1024 public key. Each responder uses fresh randomness and checks
+the length of message 2. Full exchanges check both static keys, the handshake
+hash and encrypted transport in both directions.
+
 [`vectors/noise_xx.json`](vectors/noise_xx.json) holds:
 
 - `cacophony`: the Cacophony vector of `Noise_XX_25519_ChaChaPoly_SHA256`, as
@@ -1211,7 +1600,7 @@ range; a version in the range without a snapshot fails them.
   ephemerals of `keyguard`: the prologue, the three handshake messages and the
   handshake hash.
 
-The suite ID frame isn't part of the vectors. Bytes are lowercase hex. Nothing in
+Direct handshakes use the one-byte ID outside the Noise transcript. Bytes are lowercase hex. Nothing in
 the file is a real key.
 
 `util/crypto` generates the file through the app's Noise code, and its tests fail

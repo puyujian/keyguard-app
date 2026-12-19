@@ -1,8 +1,6 @@
 <!--
-  The options page, in the look of the app's settings: the switches in the
-  untitled segmented groups of the app's Autofill settings (general, save,
-  other), with a note on where "Never for this site" goes under the save group,
-  then the connection to the app.
+  The options page uses the untitled segmented groups of the app's Autofill
+  settings. The popup has its own group between autofill and saving.
   Safari has neither the browser's saving switch (no `privacy` API) nor the
   choice of connection (WebSocket only); a note under the general group says
   how to hide Safari's own AutoFill list, which no API turns off.
@@ -59,15 +57,37 @@
   // the row doesn't show a wrong text.
   let allSites = $state<boolean | undefined>();
 
-  type Toggle = { key: keyof ExtensionOptions; icon: IconName; title: I18nKey; text: I18nKey };
+  // A row's text only where the title alone doesn't say what the switch does.
+  type Toggle = {
+    key: keyof ExtensionOptions;
+    icon: IconName;
+    title: I18nKey;
+    text?: I18nKey;
+    requires?: keyof ExtensionOptions;
+  };
 
-  // Each switch sits in the group of its counterpart in the app's Autofill settings.
   const generalToggles: Toggle[] = [
     {
       key: "inlineMenu",
+      icon: "lock",
+      title: "browser_extension_options_inline_menu_title",
+    },
+    {
+      key: "autoShowInlineMenu",
       icon: "list",
-      title: "pref_item_autofill_inline_suggestions_title",
-      text: "browser_extension_options_inline_menu_text",
+      title: "browser_extension_options_auto_menu_title",
+      requires: "inlineMenu",
+    },
+    {
+      key: "filterInlineMenu",
+      icon: "filter_list",
+      title: "browser_extension_options_filter_menu_title",
+      requires: "inlineMenu",
+    },
+    {
+      key: "cards",
+      icon: "credit_card",
+      title: "browser_extension_cards",
     },
     {
       key: "fillPasswordStep",
@@ -76,30 +96,37 @@
       text: "browser_extension_options_password_step_text",
     },
     {
+      key: "fillTotpStep",
+      icon: "two_fa",
+      title: "browser_extension_options_totp_step_title",
+      text: "browser_extension_options_totp_step_text",
+    },
+    {
       key: "submitAfterFill",
       icon: "keyboard_return",
       title: "browser_extension_options_submit_title",
-      text: "browser_extension_options_submit_text",
     },
   ];
 
-  const saveToggles: Toggle[] = [
-    {
-      key: "savePrompts",
-      icon: "save",
-      title: "pref_item_autofill_save_request_title",
-      text: "browser_extension_options_save_text",
-    },
-  ];
+  const favoritesRow: Toggle = {
+    key: "showFavoritesRow",
+    icon: "star",
+    title: "browser_extension_options_favorites_row_title",
+    text: "browser_extension_options_favorites_row_text",
+  };
 
-  const otherToggles: Toggle[] = [
-    {
-      key: "passkeys",
-      icon: "key",
-      title: "pref_item_autofill_passkeys_enabled_title",
-      text: "browser_extension_options_passkeys_text",
-    },
-  ];
+  const savePrompts: Toggle = {
+    key: "savePrompts",
+    icon: "save",
+    title: "browser_extension_options_save_title",
+    text: "browser_extension_options_save_text",
+  };
+
+  const passkeys: Toggle = {
+    key: "passkeys",
+    icon: "key",
+    title: "pref_item_autofill_passkeys_enabled_title",
+  };
 
   // How the extension reaches the app, protocol/README.md §1: one transport at a time.
   const connections: { kind: TransportKind; title: I18nKey; text: I18nKey }[] = [
@@ -161,16 +188,20 @@
 </script>
 
 {#snippet toggleRow(toggle: Toggle)}
-  <label class="row setting">
+  {@const disabled = toggle.requires !== undefined && !options[toggle.requires]}
+  <label class={["row setting", { disabled }]}>
     <span class="leading"><Icon name={toggle.icon} /></span>
     <span class="row-content">
       <span class="body-large">{t(toggle.title)}</span>
-      <span class="body-medium medium">{t(toggle.text)}</span>
+      {#if toggle.text}
+        <span class="body-medium medium">{t(toggle.text)}</span>
+      {/if}
     </span>
     <input
       class="switch"
       type="checkbox"
       role="switch"
+      {disabled}
       checked={options[toggle.key]}
       onchange={(event) => onToggleChange(event.currentTarget, toggle.key)}
     />
@@ -233,18 +264,19 @@
       {/if}
     </div>
 
+    <div class="group">
+      {@render toggleRow(favoritesRow)}
+    </div>
+
     <div>
       <div class="group">
-        {#each saveToggles as toggle (toggle.key)}
-          {@render toggleRow(toggle)}
-        {/each}
+        {@render toggleRow(savePrompts)}
         {#if browserSavingSupported}
           <!-- A note explains when someone else controls the setting. -->
           <label class={["row setting", { disabled: browserSavingUnavailable }]}>
             <span class="leading"><Icon name="password" /></span>
             <span class="row-content">
               <span class="body-large">{t("browser_extension_options_browser_saving_title")}</span>
-              <span class="body-medium medium">{t("browser_extension_options_browser_saving_text")}</span>
               {#if browserSavingNoteKey}
                 <span class="note body-small">{t(browserSavingNoteKey)}</span>
               {/if}
@@ -277,9 +309,7 @@
     </div>
 
     <div class="group">
-      {#each otherToggles as toggle (toggle.key)}
-        {@render toggleRow(toggle)}
-      {/each}
+      {@render toggleRow(passkeys)}
     </div>
 
     {#if !safari}

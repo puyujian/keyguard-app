@@ -13,7 +13,7 @@ androidNdk = "27.0.12077973"
 jdk = "21"
 # After changing appVersionName, run ./gradlew generateAppVersions and commit the output.
 # @keep
-appVersionName = "3.14.0"
+appVersionName = "3.15.0"
 # @keep
 appVersionCode = "7"
 # @keep
@@ -144,13 +144,15 @@ kotlinSerializationMsgpack = "0.6.1"
 # https://github.com/detekt/detekt/releases
 # @keep
 detekt = "2.0.0-alpha.6"
+# Matches the Detekt API above. https://github.com/mrmans0n/compose-rules/releases/tag/v0.6.9
+detektCompose = "0.6.9"
 # https://github.com/google/ksp/releases
 kspPlugin = "2.3.12"
-# https://github.com/pinterest/ktlint/releases
+# https://github.com/ktlint/ktlint/releases
 # @keep
-ktlint = "0.50.0"
+ktlint = "2.0.0"
 # https://github.com/JLLeitschuh/ktlint-gradle
-ktlintPlugin = "14.2.0"
+ktlintPlugin = "15.0.1"
 # https://github.com/ktorio/ktor
 ktor = "3.6.1"
 # https://github.com/MohamedRejeb/Ksoup
@@ -299,6 +301,7 @@ devsrsouza-feather = { module = "br.com.devsrsouza.compose.icons:feather", versi
 dbus-java-core = { module = "com.github.hypfvieh:dbus-java-core", version.ref = "dbusJava" }
 dbus-java-transport = { module = "com.github.hypfvieh:dbus-java-transport-native-unixsocket", version.ref = "dbusJava" }
 detekt-api = { module = "dev.detekt:detekt-api", version.ref = "detekt" }
+detekt-compose = { module = "io.nlopez.compose.rules:detekt", version.ref = "detektCompose" }
 detekt-test = { module = "dev.detekt:detekt-test", version.ref = "detekt" }
 detekt-test-junit = { module = "dev.detekt:detekt-test-junit", version.ref = "detekt" }
 detekt-test-utils = { module = "dev.detekt:detekt-test-utils", version.ref = "detekt" }

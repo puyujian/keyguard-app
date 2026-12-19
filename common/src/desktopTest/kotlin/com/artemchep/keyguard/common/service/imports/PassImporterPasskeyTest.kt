@@ -1,6 +1,7 @@
 package com.artemchep.keyguard.common.service.imports
 
 import com.artemchep.keyguard.common.model.DSecret
+import com.artemchep.keyguard.common.service.credentialexchange.impl.mapKey
 import com.artemchep.keyguard.common.service.crypto.GpgOpenPgpPrivateKey
 import com.artemchep.keyguard.common.service.crypto.GpgOpenPgpPublicKey
 import com.artemchep.keyguard.common.service.crypto.GpgTestKeyFixtures
@@ -9,6 +10,7 @@ import com.artemchep.keyguard.util.webauthn.PasskeyBase64
 import com.artemchep.keyguard.util.webauthn.crypto.NativePasskeyCrypto
 import com.artemchep.keyguard.util.webauthn.crypto.PasskeyKeyInspectionResult
 import com.artemchep.keyguard.util.webauthn.crypto.PasskeyPublicKey
+import com.artemchep.keyguard.util.webauthn.crypto.PasskeyKeyProfile
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -21,6 +23,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo
+import org.bouncycastle.pqc.crypto.mldsa.MLDSAParameters
+import org.bouncycastle.pqc.crypto.mldsa.MLDSAPrivateKeyParameters
+import org.bouncycastle.pqc.crypto.util.PrivateKeyInfoFactory
 
 /**
  * The passkeys of a pass store, as gopass keeps them, imported from stores
@@ -75,6 +81,53 @@ class PassImporterPasskeyTest {
     }
 
     @Test
+    fun `gopass accepts P-384 and ML-DSA only when the declared algorithm agrees`() = runTest {
+        val profiles = listOf(PasskeyKeyProfile.EC_P384, PasskeyKeyProfile.ML_DSA_44, PasskeyKeyProfile.ML_DSA_65)
+        for (profile in profiles) {
+            val material = NativePasskeyCrypto.generate(profile.signatureAlgorithm)
+            val key = try {
+                JsonPrimitive(material.privateKeyPkcs8.toBase64Url())
+            } finally {
+                material.clear()
+            }
+            val plan = parsePlan(
+                "passkeys/example.com/alice.gpg" to entry(
+                    "",
+                    gopassPasskeyLine("coseAlg" to JsonPrimitive(profile.signatureAlgorithm.coseValue), "key" to key),
+                    gopassPasskeyLine("coseAlg" to JsonPrimitive(-7), "key" to key, "credentialId" to id(1)),
+                    gopassPasskeyLine("coseAlg" to null, "key" to key, "credentialId" to id(2)),
+                ),
+            )
+            val imported = plan.items.single().request.fido2Credentials
+            val actual = imported.map { PasskeyKeyProfile.fromStored(it.keyAlgorithm, it.keyCurve) }
+            assertEquals(listOf(profile, profile), actual)
+            assertEquals(importSkips(ImportSkipReason.Passkey to 1), plan.skips)
+        }
+    }
+
+    @Test
+    fun `gopass import and CXF export normalize combined ML-DSA-65 keys to the seed`() = runTest {
+        val key = MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_65, ByteArray(32) { it.toByte() })
+        fun encode(format: Int) = PrivateKeyInfoFactory.createPrivateKeyInfo(key.getParametersWithFormat(format))
+        val both = encode(MLDSAPrivateKeyParameters.BOTH)
+        // Include the optional public key to exceed the old Base64 character cap too.
+        val combined = PrivateKeyInfo(both.privateKeyAlgorithm, both.parsePrivateKey(), null, key.publicKey)
+            .encoded.toBase64Url()
+        val seedOnly = encode(MLDSAPrivateKeyParameters.SEED_ONLY).encoded
+        val plan = parsePlan(
+            "passkeys/example.com/alice.gpg" to entry(
+                "",
+                gopassPasskeyLine("coseAlg" to JsonPrimitive(-49), "key" to JsonPrimitive(combined)),
+            ),
+        )
+        assertTrue(plan.skips.isEmpty)
+        val stored = plan.items.single().request.fido2Credentials.single()
+        assertEquals("ML-DSA-65", stored.keyAlgorithm)
+        assertContentEquals(seedOnly, PasskeyBase64.decodeStoredKeyOrNull(stored.keyValue))
+        assertEquals(seedOnly.toBase64Url(), mapKey(combined, NativePasskeyCrypto, PasskeyKeyProfile.ML_DSA_65))
+    }
+
+    @Test
     fun `a passkey without a creation date is dated at the import`() = runTest {
         val plan = parsePlan(
             "passkeys/example.com/xavier.gpg" to entry("", gopassPasskeyLine("creationDate" to null)),
@@ -101,6 +154,7 @@ class PassImporterPasskeyTest {
                 ),
                 gopassPasskeyLine("rpId" to JsonPrimitive(" "), "credentialId" to id(5)),
                 gopassPasskeyLine("userHandle" to JsonPrimitive("%%%"), "credentialId" to id(6)),
+                gopassPasskeyLine("coseAlg" to JsonPrimitive(-257), "credentialId" to id(7)),
             ),
         )
 
@@ -109,9 +163,9 @@ class PassImporterPasskeyTest {
             listOf("00010203-0405-0607-0809-0a0b0c0d0e0f"),
             item.fido2Credentials.map { it.credentialId },
         )
-        assertEquals(importSkips(ImportSkipReason.Passkey to 6), plan.skips)
+        assertEquals(importSkips(ImportSkipReason.Passkey to 7), plan.skips)
         assertEquals(
-            mapOf("passkeys/example.com/xavier" to 6),
+            mapOf("passkeys/example.com/xavier" to 7),
             plan.skips.titlesOf(ImportSkipReason.Passkey),
         )
     }
@@ -123,6 +177,11 @@ class PassImporterPasskeyTest {
             "passkeys/example.com/bob.gpg" to entry(
                 "",
                 gopassPasskeyLine("coseAlg" to JsonPrimitive(-8), "key" to ed25519),
+                gopassPasskeyLine(
+                    "coseAlg" to JsonPrimitive(-8),
+                    "key" to ed25519,
+                    "credentialId" to JsonPrimitive("${GOPASS_CREDENTIAL_ID.toBase64Url()}=="),
+                ),
                 gopassPasskeyLine("coseAlg" to null, "key" to ed25519, "credentialId" to id(1)),
             ),
             "notes/example.com.gpg" to entry(
@@ -163,19 +222,22 @@ class PassImporterPasskeyTest {
     }
 
     @Test
-    fun `a passkey written twice imports once`() = runTest {
+    fun `valid and rejected copies of the same passkey each count once regardless of padding`() = runTest {
         val padded = "${GOPASS_CREDENTIAL_ID.toBase64Url()}=="
         val plan = parsePlan(
             "passkeys/example.com/xavier.gpg" to entry(
                 "",
+                // The P-256 key is mislabeled. It must not hide the valid copies below.
+                gopassPasskeyLine("coseAlg" to JsonPrimitive(-35)),
+                gopassPasskeyLine("coseAlg" to JsonPrimitive(-35), "credentialId" to JsonPrimitive(padded)),
                 gopassPasskeyLine(),
                 gopassPasskeyLine("credentialId" to JsonPrimitive(padded)),
                 gopassPasskeyLine(),
             ),
         )
 
-        assertEquals(1, plan.items.single().request.fido2Credentials.size)
-        assertTrue(plan.skips.isEmpty, "${plan.skips}")
+        assertEquals("P-256", plan.items.single().request.fido2Credentials.single().keyCurve)
+        assertEquals(importSkips(ImportSkipReason.Passkey to 1), plan.skips)
     }
 
     @Test
@@ -227,9 +289,9 @@ class PassImporterPasskeyTest {
         bytes = lines.joinToString(separator = "\n", postfix = "\n").encodeToByteArray(),
         publicKeys = listOf(publicKey),
     )
-
-    /** Another credential id of 32 bytes, which Keyguard stores as base64url. */
-    private fun id(
-        n: Int,
-    ) = JsonPrimitive(ByteArray(32) { n.toByte() }.toBase64Url())
 }
+
+/** Another credential id of 32 bytes, which Keyguard stores as base64url. */
+private fun id(
+    n: Int,
+) = JsonPrimitive(ByteArray(32) { n.toByte() }.toBase64Url())

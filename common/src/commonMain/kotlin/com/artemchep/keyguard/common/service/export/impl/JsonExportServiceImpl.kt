@@ -22,7 +22,10 @@ import com.artemchep.keyguard.common.service.export.entity.ItemPassportExportEnt
 import com.artemchep.keyguard.common.service.export.entity.ItemSshKeyExportEntity
 import com.artemchep.keyguard.common.service.export.entity.OrganizationExportEntity
 import com.artemchep.keyguard.common.service.export.entity.RootExportEntity
+import com.artemchep.keyguard.common.service.export.model.JsonExportTarget
 import com.artemchep.keyguard.common.util.int
+import com.artemchep.keyguard.core.store.bitwarden.BitwardenCipher
+import com.artemchep.keyguard.provider.bitwarden.codec.transport.BitwardenChunkedFields
 import com.artemchep.keyguard.provider.bitwarden.codec.transport.BitwardenTransportFields
 import com.artemchep.keyguard.provider.bitwarden.entity.CipherTypeEntity
 import com.artemchep.keyguard.provider.bitwarden.entity.FieldTypeEntity
@@ -51,6 +54,7 @@ class JsonExportServiceImpl(
         collections: List<DCollection>,
         folders: List<DFolder>,
         ciphers: List<DSecret>,
+        target: JsonExportTarget,
     ): String {
         val localToRemoteFolderIdMap = folders
             .mapNotNull { folder ->
@@ -88,6 +92,7 @@ class JsonExportServiceImpl(
             .map { cipher ->
                 cipher.toExportEntity(
                     localToRemoteFolderIdMap = localToRemoteFolderIdMap,
+                    target = target,
                 )
             }
         val entity = RootExportEntity(
@@ -103,6 +108,7 @@ class JsonExportServiceImpl(
     @OptIn(ExperimentalSerializationApi::class)
     private fun DSecret.toExportEntity(
         localToRemoteFolderIdMap: Map<String, String>,
+        target: JsonExportTarget,
     ): JsonObject = buildJsonObject {
         val cipherId = service.remote?.id
             ?: id
@@ -134,7 +140,7 @@ class JsonExportServiceImpl(
         // Common
         //
 
-        put("name", exportName())
+        put("name", if (target == JsonExportTarget.Bitwarden) bitwardenExportName() else name)
         put("notes", notes)
         put("favorite", favorite)
         put("reprompt", reprompt.int)
@@ -182,7 +188,10 @@ class JsonExportServiceImpl(
         // Type
         //
 
-        val itemType = CipherTypeEntity.of(type)
+        val sshKeyAsNote = target == JsonExportTarget.Bitwarden &&
+            type == DSecret.Type.SshKey && sshKey?.isCompleteForBitwarden() != true
+        val exportType = if (sshKeyAsNote) DSecret.Type.SecureNote else type
+        val itemType = CipherTypeEntity.of(exportType)
         if (itemType != null) {
             val value = json.encodeToJsonElement(itemType)
             put("type", value)
@@ -190,12 +199,13 @@ class JsonExportServiceImpl(
 
         run {
             val key = "fields"
-            // Export Keyguard-specific data in the same custom fields used for Bitwarden sync.
+            val userFields = fields.map(DSecret.Field::toBitwardenField)
+            // Use the original type so SSH bookmarks and certificates survive the fallback.
             val list = BitwardenTransportFields
                 .encode(
                     type = type.toBitwardenTypeOrNull(),
-                    fields = fields.map(DSecret.Field::toBitwardenField),
-                    payload = toTransportPayload(),
+                    fields = if (sshKeyAsNote && sshKey != null) sshKey.toNoteFields() + userFields else userFields,
+                    payload = toTransportPayload(includeTagFields = target == JsonExportTarget.Bitwarden),
                 )
                 .fields
                 .map { field ->
@@ -220,24 +230,22 @@ class JsonExportServiceImpl(
             }
         }
 
-        // Password history for historical reasons is not contained in the
-        // login object. It also should always be in the json.
+        // Password history belongs to the item and is null when empty.
         run {
             val key = "passwordHistory"
-            val list = passwordHistory
-                .map { item ->
-                    ItemLoginPasswordHistoryExportEntity(
-                        lastUsedDate = item.lastUsedDate,
-                        password = item.password,
-                    )
-                }
-            if (list.isNotEmpty()) {
-                putJsonArray(
-                    key = key,
-                ) {
-                    list.forEach { item ->
-                        val el = json.encodeToJsonElement(item)
-                        add(el)
+            val history = when (target) {
+                JsonExportTarget.Keyguard -> passwordHistory
+                // Bitwarden imports only the first five entries in file order.
+                JsonExportTarget.Bitwarden -> passwordHistory.sortedByDescending { it.lastUsedDate }
+            }
+            if (history.isNotEmpty()) {
+                putJsonArray(key) {
+                    history.forEach { item ->
+                        val entry = ItemLoginPasswordHistoryExportEntity(
+                            lastUsedDate = item.lastUsedDate,
+                            password = item.password,
+                        )
+                        add(json.encodeToJsonElement(entry))
                     }
                 }
             } else {
@@ -332,7 +340,7 @@ class JsonExportServiceImpl(
             put("identity", value)
         }
 
-        if (sshKey != null) {
+        if (sshKey != null && !sshKeyAsNote) {
             val entity = ItemSshKeyExportEntity(
                 privateKey = sshKey.privateKey,
                 publicKey = sshKey.publicKey,
@@ -398,7 +406,7 @@ class JsonExportServiceImpl(
         }
 
         // secure note
-        if (type == DSecret.Type.SecureNote || type == DSecret.Type.Environment) {
+        if (exportType == DSecret.Type.SecureNote || exportType == DSecret.Type.Environment) {
             val value = buildJsonObject {
                 put("type", 0)
             }
@@ -407,7 +415,23 @@ class JsonExportServiceImpl(
     }
 }
 
-private fun DSecret.exportName(): String {
+// Older Bitwarden importers reject the entire file if any of the three parts is blank.
+private fun DSecret.SshKey.isCompleteForBitwarden() =
+    listOf(privateKey, publicKey, fingerprint).none { it.orEmpty().isBlankForBitwarden() }
+
+private fun DSecret.SshKey.toNoteFields(): List<BitwardenCipher.Field> = buildList {
+    fun addPart(name: String, value: String?, type: BitwardenCipher.Field.Type) {
+        if (value != null && !value.isBlankForBitwarden()) {
+            addAll(BitwardenChunkedFields.encodeSingleOrChunked(name, value, type))
+        }
+    }
+
+    addPart("Private key", privateKey, BitwardenCipher.Field.Type.Hidden)
+    addPart("Public key", publicKey, BitwardenCipher.Field.Type.Text)
+    addPart("Fingerprint", fingerprint, BitwardenCipher.Field.Type.Text)
+}
+
+private fun DSecret.bitwardenExportName(): String {
     // Bitwarden replaces blank names with "--" and rejects the whole import
     // if every sampled item is a passwordless login with that name.
     val needsName = type == DSecret.Type.Login &&

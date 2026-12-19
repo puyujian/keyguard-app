@@ -17,12 +17,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.artemchep.keyguard.common.service.session.VaultSessionLocker
+import com.artemchep.keyguard.feature.keyguard.unlock.WatchFocus
+import com.artemchep.keyguard.feature.keyguard.unlock.rememberKeyPromptFocus
+import com.artemchep.keyguard.feature.keyguard.unlock.whenForeground
 import com.artemchep.keyguard.platform.CurrentPlatform
 import com.artemchep.keyguard.platform.Platform
 import com.artemchep.keyguard.platform.requireSecurityKeyAccess
@@ -43,26 +47,32 @@ import org.koin.compose.koinInject
 
 @Composable
 actual fun Fido2PromptEffect(flow: Flow<Fido2Prompt>) {
-    var pending by remember { mutableStateOf<Fido2Prompt?>(null) }
+    var pending by remember(flow) { mutableStateOf<Fido2Prompt?>(null) }
     val systemPrompts = LocalWindowSystemPrompts.current
     val sessionLocker = koinInject<VaultSessionLocker>()
-    CollectedEffect(flow) { prompt ->
+    val systemDialog = CurrentPlatform is Platform.Desktop.Windows
+    val focus = rememberKeyPromptFocus(systemDialog)
+    CollectedEffect(focus.whenForeground(flow)) { prompt ->
+        if (!focus.canStart(prompt.automatic)) {
+            prompt.cancel()
+            return@CollectedEffect
+        }
         pending?.cancel()
         pending = prompt
     }
     val prompt = pending ?: return
     val active by prompt.active.collectAsState()
+    if (active) focus.WatchFocus(prompt, prompt.automatic, prompt::cancel)
     if (active) NativeFido2Dialog(prompt) { pin ->
         requireSecurityKeyAccess(Res.string.fido2_error_title)
         val client = NativeFido2Client()
-        // Only Windows shows a system security key dialog that takes the
-        // focus of the window; other platforms talk to the key directly,
-        // so losing focus there means the user has left.
-        if (CurrentPlatform is Platform.Desktop.Windows) {
+        val result = if (systemDialog) {
             systemPrompts.track(sessionLocker) { client.execute(prompt.operation, pin) }
         } else {
             client.execute(prompt.operation, pin)
         }
+        if (!focus.canContinue(prompt.automatic)) prompt.cancel()
+        result
     }
 }
 
@@ -74,10 +84,12 @@ internal fun NativeFido2Dialog(prompt: Fido2Prompt, execute: suspend (String?) -
     var requestPin by remember(prompt) { mutableStateOf(false) }
     var invalidPin by remember(prompt) { mutableStateOf(false) }
     var attempt by remember(prompt) { mutableIntStateOf(0) }
+    // A new execute lambda must not restart a running operation.
+    val currentExecute by rememberUpdatedState(execute)
     DisposableEffect(prompt) { onDispose { prompt.cancel() } }
     LaunchedEffect(prompt, attempt) {
         try {
-            val result = execute(submittedPin)
+            val result = currentExecute(submittedPin)
             prompt.complete(Result.success(result))
         } catch (error: CancellationException) {
             throw error

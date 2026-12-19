@@ -1,5 +1,6 @@
 package com.artemchep.keyguard.common.service.browser
 
+import com.artemchep.keyguard.feature.browserextension.protocol.BrowserCardTargets
 import com.artemchep.keyguard.feature.browserextension.protocol.BrowserProtocol
 import com.artemchep.keyguard.feature.browserextension.protocol.BrowserTransport
 import kotlin.time.Duration
@@ -201,7 +202,10 @@ data class BrowserPairing(
     val origin: String,
     val createdAt: Instant,
     val lastUsedAt: Instant,
-)
+    val recovery: Recovery? = null,
+) {
+    enum class Recovery { PENDING, MISSING_KEY, CONFLICT }
+}
 
 /** One connected extension. */
 data class BrowserExtensionSession(
@@ -259,6 +263,7 @@ sealed interface BrowserOperation {
         val code: String,
         /** Prefilled from the verified browser, or else from the extension. */
         val suggestedName: String,
+        val verifying: Boolean = false,
     ) : BrowserOperation
 
     /**
@@ -281,6 +286,17 @@ sealed interface BrowserOperation {
     /** Filling the username and the password of an item on a page. */
     data class Fill(
         override val release: BrowserRelease,
+    ) : Release
+
+    data class FillCard(
+        override val release: BrowserRelease,
+        val targets: BrowserCardTargets,
+    ) : Release
+
+    /** Filling the public key of an SSH or a GPG key item on a page. */
+    data class FillKey(
+        override val release: BrowserRelease,
+        val kind: BrowserKeyKind,
     ) : Release
 
     /** Filling a one-time password of an item on a page. */
@@ -312,6 +328,17 @@ sealed interface BrowserOperation {
     data class PasskeyCreate(
         override val release: BrowserRelease,
     ) : Release
+}
+
+/** The kind of key item whose public key `fill_key` fills, by its name in `suggest_keys`. */
+enum class BrowserKeyKind(val wireName: String) {
+    SSH("ssh"),
+    GPG("gpg"),
+    ;
+
+    companion object {
+        fun of(wireName: String): BrowserKeyKind? = entries.firstOrNull { it.wireName == wireName }
+    }
 }
 
 /** One passkey of a [BrowserOperation.PasskeyPick]: what a [BrowserOperation.PasskeyGet] of it asks. */

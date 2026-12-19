@@ -161,7 +161,7 @@ internal class BrowserPasskeyCeremony(
                 ?: fail(BrowserError.SECURITY)
             usage.origin = page.origin
             // The browser may support an algorithm of the page; Keyguard asks nothing then.
-            if (findPasskeyAlgorithmOrNull(options, passkeys.supportedAlgorithms) == null) {
+            if (findPasskeyAlgorithmOrNull(options, passkeys.authenticator.registrationAlgorithms) == null) {
                 fail(BrowserError.NOT_SUPPORTED)
             }
             val site = page.site(tldService)
@@ -211,7 +211,7 @@ internal class BrowserPasskeyCeremony(
     ): Pick {
         val passkey = handles.resolve(handle) as? BrowserPasskeyHandle
             ?: fail(BrowserError.INVALID_REQUEST)
-        val pick = Pick(passkey.accountId, passkey.cipherId, passkey.credentialId)
+        val pick = Pick(passkey.accountId, passkey.cipherId, passkey.credentialId, passkey.rpId)
         vault.answering(pick, target)
         // A handle never leaves the relying party it was issued for.
         if (passkey.rpId != target.rpId) fail(BrowserError.NOT_ALLOWED)
@@ -276,7 +276,7 @@ internal class BrowserPasskeyCeremony(
             passkeys.release(session)
         }
         val (cipher, credential) = candidates[approval.choice]
-        val pick = Pick(cipher.accountId, cipher.id, credential.credentialId)
+        val pick = Pick(cipher.accountId, cipher.id, credential.credentialId, credential.rpId)
         // An approval that required the user's identity confirmed it, or a recent check did.
         return pick to (cipher.reprompt || verify)
     }
@@ -480,8 +480,7 @@ internal class BrowserPasskeyCeremony(
      */
     private suspend fun Vault.requireCurrent(page: BrowserPage) {
         // A cancelled request stores and signs nothing.
-        currentCoroutineContext().ensureActive()
-        if (!vaultAccess.isCurrent(key)) fail(BrowserError.VAULT_LOCKED)
+        vaultAccess.requireCurrent(key)
         // Blocked meanwhile: the browser serves the page, as for one blocked before the request.
         if (dependencies.isBlocked(page)) fail(BrowserError.NOT_SUPPORTED)
     }
@@ -555,7 +554,7 @@ internal class BrowserPasskeyCeremony(
         suspend fun passkey(pick: Pick): Pair<DSecret, DSecret.Login.Fido2Credentials>? {
             val cipher = dependencies.logins().firstOrNull(pick::matches)
             val credential = cipher?.login?.fido2Credentials
-                ?.firstOrNull { it.credentialId == pick.credentialId }
+                ?.firstOrNull { it.credentialId == pick.credentialId && it.rpId == pick.rpId }
             return credential?.let { checkNotNull(cipher) to it }
         }
     }
@@ -565,6 +564,7 @@ internal class BrowserPasskeyCeremony(
         val accountId: String,
         val cipherId: String,
         val credentialId: String? = null,
+        val rpId: String? = null,
     ) {
         fun matches(cipher: DSecret): Boolean = cipher.accountId == accountId && cipher.id == cipherId
     }
@@ -701,9 +701,6 @@ private fun originPage(origin: String): BrowserPage = BrowserPage.parseOrigin(or
     // A browser writes it in lowercase ASCII, with the host in Punycode; the parser keeps the case and Unicode.
     ?.takeIf { it.origin == origin && origin == origin.lowercase() && origin.all { c -> c in '!'..'~' } }
     ?: fail(BrowserError.SECURITY)
-
-/** Ends the request with the [error]. */
-private fun fail(error: BrowserError): Nothing = throw BrowserRequestException(error)
 
 /** Runs a step of WebAuthn; its failure ends the request with the matching error. */
 private inline fun <T> webAuthn(block: () -> T): T = try {

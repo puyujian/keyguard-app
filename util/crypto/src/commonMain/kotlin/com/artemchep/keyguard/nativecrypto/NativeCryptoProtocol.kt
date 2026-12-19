@@ -991,6 +991,15 @@ internal enum class SshKeyTypeProto {
 
     @ProtoNumber(3)
     MLDSA44_ED25519,
+
+    @ProtoNumber(4)
+    ECDSA_P256,
+
+    @ProtoNumber(5)
+    ECDSA_P384,
+
+    @ProtoNumber(6)
+    ECDSA_P521,
 }
 
 @Serializable
@@ -1184,6 +1193,9 @@ internal enum class NoisePatternProto {
 
     @ProtoNumber(4)
     XX_HFS_PSK3,
+
+    @ProtoNumber(5)
+    XX_HFS,
 }
 
 /** An empty private key asks for a generated key pair. */
@@ -1663,6 +1675,15 @@ internal enum class PasskeyAlgorithmProto {
 
     @ProtoNumber(1)
     ES256,
+
+    @ProtoNumber(2)
+    ES384,
+
+    @ProtoNumber(3)
+    ML_DSA_44,
+
+    @ProtoNumber(4)
+    ML_DSA_65,
 }
 
 @Serializable
@@ -1672,6 +1693,15 @@ internal enum class PasskeyKeyProfileProto {
 
     @ProtoNumber(1)
     EC_P256,
+
+    @ProtoNumber(2)
+    EC_P384,
+
+    @ProtoNumber(3)
+    ML_DSA_44,
+
+    @ProtoNumber(4)
+    ML_DSA_65,
 }
 
 @Serializable
@@ -1723,6 +1753,8 @@ internal data class PasskeyKeyMaterialProto(
     val publicKeyY: ByteArray = byteArrayOf(),
     @ProtoNumber(5)
     val publicKeySpki: ByteArray = byteArrayOf(),
+    @ProtoNumber(6)
+    val publicKeyRaw: ByteArray = byteArrayOf(),
 )
 
 @Serializable
@@ -1738,7 +1770,7 @@ internal data class PasskeySignatureProto(
     @ProtoNumber(1)
     val algorithm: PasskeyAlgorithmProto = PasskeyAlgorithmProto.UNSPECIFIED,
     @ProtoNumber(2)
-    val signatureDer: ByteArray = byteArrayOf(),
+    val signature: ByteArray = byteArrayOf(),
 )
 
 @Serializable

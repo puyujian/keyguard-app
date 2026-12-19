@@ -197,8 +197,9 @@ The **SSH Key** type creates a key pair for an SSH key item, ready for the
 
 | Key type | Length |
 | --- | --- |
-| **Ed25519** (default) | Fixed |
-| **RSA** | 1024, 2048, 3072 or 4096 bits. Default 4096. |
+| **ECDSA** (default) | Curve P-256, P-384 or P-521. Default P-384. |
+| **Ed25519** | Fixed |
+| **RSA** | 2048, 3072 or 4096 bits. Default 4096. |
 | **ML-DSA-44 + Ed25519** | Fixed. Post-quantum. Client and server must support it: OpenSSH 10.6 or later. |
 
 ### GPG keys

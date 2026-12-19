@@ -1,7 +1,11 @@
 // The messages between the popup and the background, over a `runtime.Port`
 // named [POPUP_PORT]. The background posts the status when the popup connects
 // and on every change; the popup sends calls and gets one result per call.
-import type { EmailAliasProvider, SearchItem, SuggestItem } from "../protocol/messages";
+import type { TransportKind } from "../transport/transport";
+import type { IdentityDamage } from "../pairing/store";
+import type { EmailAliasProvider, Requests, SearchItem, SuggestItem } from "../protocol/messages";
+
+export type CardChoices = Requests["suggest_cards"][1];
 
 export const POPUP_PORT = "popup";
 /** The popup's page, the only one that may connect as [POPUP_PORT]. */
@@ -43,17 +47,25 @@ export type ExtensionStatus =
   | { kind: "too_many_sessions" }
   /** The browser offers no WebAssembly, which the crypto needs; waits for Retry. */
   | { kind: "wasm_unavailable" }
-  /** The session broke; the background reconnects with backoff, or waits for Retry after an invalid `hello` version. */
-  | { kind: "protocol_error" }
+  /** Explicit recovery for damaged keys or a single transport's pairing. */
+  | { kind: "identity_recovery"; damage: IdentityDamage; otherTransport?: TransportKind }
+  /** The desktop has a conflicting record. The extension keeps its keys and waits for Retry. */
+  | { kind: "identity_conflict" }
+  /**
+   * The background backs off on session failure. A bad `hello` version or missing
+   * suite agreement waits for Retry. `suiteError` identifies a failed suite negotiation.
+   */
+  | { kind: "protocol_error"; suiteError?: true; identityInterrupted?: true }
   | { kind: "connecting" }
   /** `webSocket`: the session is over WebSocket, which the app pairs only after the user asks there. */
-  | { kind: "not_paired"; pairing: PairingProgress; webSocket: boolean }
+  | { kind: "not_paired"; pairing: PairingProgress; webSocket: boolean; signed?: true; upgrading?: true }
   /**
    * Paired, but this run of the browser holds no run token: the user
    * confirms it in the popup. Nothing of the vault is reachable meanwhile.
    */
   | { kind: "unconfirmed"; confirmation: ConfirmationProgress }
-  | { kind: "pinned_key_mismatch" }
+  /** A `provisional` key came from discovery. Retry can discard it without changing any stored pin. */
+  | { kind: "pinned_key_mismatch"; provisional?: true }
   | { kind: "locked"; unlocking: boolean; error?: CallError }
   | { kind: "unlocked" };
 
@@ -124,6 +136,10 @@ export interface Calls {
   /** After a pinned-key mismatch: forgets the pairing and pairs again. */
   repair: [Record<string, never>, null];
   unlock: [Record<string, never>, null];
+  /** Null for a desktop version without the links capability. */
+  list_links: [Requests["list_links"][0], Requests["list_links"][1] | null];
+  suggest_cards: [{ tabId: number; origin: string; more?: boolean }, CardChoices | null];
+  fill_card: [{ tabId: number; origin: string; handle: string }, null];
   suggest: [{ tabId: number }, PageSuggestions];
   /** Searches the vault for the tab's page. A newer search cancels this one; a short query gets no items. */
   search: [{ tabId: number; query: string }, PageSearch];
@@ -155,7 +171,8 @@ export type CallResult<M extends CallMethod> = Calls[M][1];
 /** What answers each call. */
 export type CallHandlers = { readonly [M in CallMethod]: (args: CallArgs<M>) => Promise<CallResult<M>> };
 /** The calls about a tab's page, which PageController answers; BackgroundController answers the rest. */
-export type PageCallMethod = "alias_options" | "create_alias" | "suggest" | "search" | "fill" | "create";
+export type PageCallMethod =
+  "suggest_cards" | "fill_card" | "alias_options" | "create_alias" | "suggest" | "search" | "fill" | "create";
 
 export type PopupMessage = { kind: "call"; id: number; method: CallMethod; args: unknown };
 

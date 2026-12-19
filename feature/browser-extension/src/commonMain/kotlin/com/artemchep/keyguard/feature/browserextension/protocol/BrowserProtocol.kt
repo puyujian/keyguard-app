@@ -8,9 +8,6 @@ object BrowserProtocol {
      */
     val VERSIONS: IntRange = 2..2
 
-    /** The suite ID, the first frame of a session: `Noise_XX_25519_ChaChaPoly_SHA256`. */
-    const val SUITE_ID: Byte = 3
-
     /** The largest frame of the stream: one Noise message. */
     const val MAX_FRAME_SIZE: Int = 65_535
 
@@ -53,11 +50,6 @@ object BrowserProtocol {
 
     /** How deep the arrays and objects of a message nest at most. */
     const val MAX_DEPTH: Int = 64
-
-    private const val PROLOGUE_PREFIX = "keyguard-browser/v1\n"
-
-    /** The prologue of a session of the extension of [origin]. */
-    fun prologue(origin: String): ByteArray = (PROLOGUE_PREFIX + origin).encodeToByteArray()
 
     /**
      * The version of a session with an extension whose highest is
@@ -180,7 +172,12 @@ class BrowserProtocolException(reason: String) : Exception(reason)
 enum class BrowserCapability(val wireName: String) {
     PASSKEYS("passkeys"),
     SAVE("save"),
+    SAVE_PREVIEW("save_preview"),
     EMAIL_ALIASES("email_aliases"),
+    LINKS("links"),
+    CARDS("cards"),
+    KEYS("keys"),
+    TOTP_STEP("totp_step"),
     ;
 
     companion object {
@@ -236,6 +233,7 @@ enum class BrowserRequestType(
     CANCEL("cancel", BrowserGate.NONE),
     PAIR_COMMIT("pair_commit", BrowserGate.UNPAIRED),
     PAIR_REVEAL("pair_reveal", BrowserGate.UNPAIRED),
+    PAIR_CONFIRM("pair_confirm", BrowserGate.UNPAIRED),
 
     /** Starts the confirmation of a new run of a paired browser, README section 8. */
     AUTHORIZE_COMMIT("authorize_commit", BrowserGate.PAIRED),
@@ -246,11 +244,18 @@ enum class BrowserRequestType(
     UNLOCK("unlock", BrowserGate.AUTHORIZED),
     SUGGEST("suggest", BrowserGate.UNLOCKED),
     SEARCH("search", BrowserGate.UNLOCKED),
+    LIST_LINKS("list_links", BrowserGate.UNLOCKED, BrowserCapability.LINKS),
+    SUGGEST_CARDS("suggest_cards", BrowserGate.UNLOCKED, BrowserCapability.CARDS),
+    FILL_CARD("fill_card", BrowserGate.APPROVAL, BrowserCapability.CARDS),
+    SUGGEST_KEYS("suggest_keys", BrowserGate.UNLOCKED, BrowserCapability.KEYS),
+    FILL_KEY("fill_key", BrowserGate.APPROVAL, BrowserCapability.KEYS),
     FILL("fill", BrowserGate.APPROVAL),
     TOTP("totp", BrowserGate.APPROVAL),
+    TOTP_STEP("totp_step", BrowserGate.APPROVAL, BrowserCapability.TOTP_STEP),
     GENERATE("generate", BrowserGate.AUTHORIZED),
     LIST_EMAIL_ALIAS_PROVIDERS("list_email_alias_providers", BrowserGate.UNLOCKED, BrowserCapability.EMAIL_ALIASES),
     CREATE_EMAIL_ALIAS("create_email_alias", BrowserGate.UNLOCKED, BrowserCapability.EMAIL_ALIASES),
+    SAVE_PREVIEW("save_preview", BrowserGate.UNLOCKED, BrowserCapability.SAVE_PREVIEW),
     SAVE("save", BrowserGate.UNLOCKED, BrowserCapability.SAVE),
 
     /** Adds a blocked URI that stops saving on the site of the page. */

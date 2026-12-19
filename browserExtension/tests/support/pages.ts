@@ -180,7 +180,9 @@ export interface Sent {
 }
 
 /** The app and the browser around a PageController. */
-export function setup(options: { documentIds?: boolean; status?: ExtensionStatus; capabilities?: Capability[] } = {}) {
+export function setup(
+  options: { locale?: string; documentIds?: boolean; status?: ExtensionStatus; capabilities?: Capability[] } = {},
+) {
   let clock = 1_000_000;
   let tokens = 0;
   const sent: Sent[] = [];
@@ -229,8 +231,8 @@ export function setup(options: { documentIds?: boolean; status?: ExtensionStatus
     unlocking: null as Promise<void> | null,
     /** The signals of `unlock` and of requests, by type: an abort sends `cancel`. */
     signals: [] as { type: string; signal: AbortSignal | undefined }[],
-    /** The site icon of a page of a tab; throws as `tabs.get` does for a closed tab. */
-    siteIcon: (tabId: number, url: string): string | null => iconOf(url, tabId),
+    /** The site icon of a page of a tab, for the popup or in the page; throws as `tabs.get` does for a closed tab. */
+    siteIcon: (tabId: number, url: string, _inPage: boolean): string | null => iconOf(url, tabId),
     /** What happens while `tabs.get` looks the tab up, the next time only. */
     tabLookup: null as (() => Promise<void>) | null,
     /** What the background wrote to the clipboard, see PageDeps.copyText. */
@@ -268,6 +270,7 @@ export function setup(options: { documentIds?: boolean; status?: ExtensionStatus
           return { blocked: false, save_blocked: false, truncated: false, items: state.suggest };
         case "fill":
           return { username: "ann", password: `secret-${fields.handle as string}` };
+        case "totp_step":
         case "totp":
           return { code: "123456" };
         case "generate":
@@ -283,6 +286,7 @@ export function setup(options: { documentIds?: boolean; status?: ExtensionStatus
 
   const deps: PageDeps = {
     extensionId: ID,
+    locale: options.locale,
     app,
     options: new OptionsStore(fakeBrowser.storage.local),
     passkeys: {
@@ -304,6 +308,7 @@ export function setup(options: { documentIds?: boolean; status?: ExtensionStatus
     },
     sendToTab: async (tabId, message) => {
       sent.push({ tabId, message });
+      if (message.kind === "card_probe" || message.kind === "menu_probe") return state.contentScript(message);
       if (message.kind === "frame_guard") {
         // The parent that holds the frame reports, as a message of its own.
         const answer = state.contentScript(message);
@@ -333,7 +338,7 @@ export function setup(options: { documentIds?: boolean; status?: ExtensionStatus
       await meanwhile?.();
       return { url: LOGIN_URL, incognito: state.incognito, active: state.active, windowId: TAB_WINDOW };
     },
-    siteIcon: async (tabId, url) => state.siteIcon(tabId, url),
+    siteIcon: async (tabId, url, inPage) => state.siteIcon(tabId, url, inPage),
     tabs: new TabWatch(),
     openPopup: async (windowId) => {
       state.popups++;

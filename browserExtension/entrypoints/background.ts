@@ -37,7 +37,7 @@ import { isCancelled } from "../src/lib/protocol/session";
 import type { SessionArea } from "../src/lib/pairing/runToken";
 import { IndexedDbArea } from "../src/lib/storage/indexedDb";
 import type { WebSocketLike } from "../src/lib/transport/webSocket";
-import { statusTitle, toolbarIcon } from "../src/lib/ui/statusText";
+import { toolbarTitle, toolbarIcon } from "../src/lib/ui/statusText";
 import { toolbarIconPaths, type ToolbarIcon } from "../src/lib/ui/toolbarIcons";
 import { browserName, prologueOrigin } from "../src/lib/util/browserInfo";
 import { isObject } from "../src/lib/util/json";
@@ -87,18 +87,18 @@ function post(port: Browser.runtime.Port, message: BackgroundMessage) {
 }
 
 /** Shows each status on the toolbar button. */
-function createShowStatus(): (status: ExtensionStatus) => void {
+function createShowStatus(): (status: ExtensionStatus, keyExchange?: string) => void {
   // The icon this worker set last. A new worker sets its first icon again,
   // even if the browser still shows it.
   let shown: ToolbarIcon | null = null;
-  return (status) => {
+  return (status, keyExchange) => {
     // The icon carries the state; the title is the localized status.
     const icon = toolbarIcon(status);
     if (icon !== null && icon !== shown) {
       shown = icon;
       void browser.action.setIcon({ path: toolbarIconPaths(icon) });
     }
-    void browser.action.setTitle({ title: statusTitle(status) });
+    void browser.action.setTitle({ title: toolbarTitle(status, keyExchange) });
   };
 }
 
@@ -203,7 +203,7 @@ export default defineBackground(() => {
     copyText: (text) => clipboard.write(text),
     mayCopyPassword: (tabId, handle) => pages.mayCopyPassword(tabId, handle),
     onStatus: (status) => {
-      showStatus(status);
+      showStatus(status, controller.keyExchange);
       for (const port of popups) post(port, { kind: "status", status });
       passkeys.statusChanged();
       pages.statusChanged();
@@ -246,6 +246,7 @@ export default defineBackground(() => {
 
   const pages: PageController = new PageController({
     extensionId,
+    locale: browser.i18n.getUILanguage(),
     app: controller,
     options,
     passkeys,
@@ -256,9 +257,9 @@ export default defineBackground(() => {
       await browser.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: [CONTENT_SCRIPT as never] });
     },
     tab: getTab,
-    siteIcon: async (tabId, url) => {
+    siteIcon: async (tabId, url, inPage) => {
       const tab = await browser.tabs.get(tabId);
-      return siteIconUrl({ url, tabUrl: tab.url, favIconUrl: tab.favIconUrl }, siteIcons);
+      return siteIconUrl({ url, tabUrl: tab.url, favIconUrl: tab.favIconUrl, inPage }, siteIcons);
     },
     tabs,
     // Firefox before 149 opens the popup only while it handles the user's
@@ -359,6 +360,7 @@ export default defineBackground(() => {
     if (area !== "local" || !(OPTIONS_KEY in changes)) return;
     options.invalidate();
     const changed = parseOptions(changes[OPTIONS_KEY]?.newValue);
+    if (!changed.fillTotpStep) pages.cancelTotpSteps();
     passkeys.optionsChanged(changed);
     controller.setTransport(transportOf(changed));
   });
@@ -374,6 +376,7 @@ export default defineBackground(() => {
   browser.runtime.onSuspend?.addListener(() => updater.suspending());
 
   browser.runtime.onInstalled.addListener(({ reason }) => {
+    if (reason === "install") void options.initializeInstall().catch(() => undefined);
     // The extension creates its static key on install (protocol §2).
     controller.ensureStaticKey().catch((error: unknown) => console.error("Keyguard: no static key", error));
     // Open tabs get this version's content scripts in place of the copies the
@@ -415,7 +418,7 @@ export default defineBackground(() => {
   // button shows the status before the popup opens.
   browser.runtime.onStartup.addListener(() => undefined);
 
-  showStatus(controller.snapshot);
+  showStatus(controller.snapshot, controller.keyExchange);
   // Over the transport of the options; native messaging if they can't be read.
   void options
     .options()
