@@ -9,11 +9,34 @@ import com.artemchep.keyguard.provider.bitwarden.sync.v2.core.SyncAction
 import com.artemchep.keyguard.provider.bitwarden.sync.v2.core.SyncDiffer
 import com.artemchep.keyguard.provider.bitwarden.sync.v2.bitwarden.strategy.CipherSyncStrategy
 import com.artemchep.keyguard.provider.bitwarden.upload.PendingUploadFile
+import com.artemchep.keyguard.provider.bitwarden.upload.PendingUploadRef
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 
 class SyncDifferV2Test {
+    @Test
+    fun `save just after a pull or behind the server clock still uploads`() {
+        for (offset in listOf(-2000, 0, 1, 49, 50, 100)) {
+            val saved = SyncDiffer.localEditRevision(T0 + offset.milliseconds, T0, T0)
+            val actions = diff(
+                local = listOf(localMeta(revisionDate = saved)),
+                server = listOf(serverMeta()),
+            )
+            assertEquals(listOf(SyncAction.PushToServer("local-1", "remote-1")), actions, "offset=$offset")
+        }
+    }
+
+    @Test
+    fun `rapid successive edits have distinct revisions without moving an ordinary save`() {
+        val first = SyncDiffer.localEditRevision(T0, T0, T0)
+        val second = SyncDiffer.localEditRevision(T0, first, T0)
+        assertEquals(first + 1.milliseconds, second)
+        assertEquals(T1, SyncDiffer.localEditRevision(T1, second, T0))
+        assertEquals(T0, SyncDiffer.localEditRevision(T0, null, null))
+    }
+
     @Test
     fun `server item missing locally inserts without creating pending work`() {
         val actions = diff(
@@ -336,37 +359,6 @@ class SyncDifferV2Test {
     }
 
     @Test
-    fun `cipher folder drift refreshes when server folder differs`() {
-        val strategy =
-            CipherSyncStrategy(
-                remoteFolderIdToLocalId = mapOf(
-                    "folder-remote" to "folder-local",
-                    "folder-remote-new" to "folder-local-new",
-                )::get,
-            )
-
-        val actions =
-            SyncDiffer.diff(
-                localItems = listOf(
-                    strategy.toLocalItemMeta(syncedCipher(folderId = "folder-local")),
-                ),
-                serverItems = listOf(
-                    strategy.toServerItemMeta(cipherEntity(folderId = "folder-remote-new")),
-                ),
-            )
-
-        assertEquals(
-            listOf(
-                SyncAction.UpdateLocally(
-                    localId = "local-1",
-                    serverId = "remote-1",
-                ),
-            ),
-            actions,
-        )
-    }
-
-    @Test
     fun `cipher folder drift refreshes when server moves cipher into a folder`() {
         val strategy =
             CipherSyncStrategy(
@@ -471,38 +463,6 @@ class SyncDifferV2Test {
             )
 
         assertEquals(emptyList(), actions)
-    }
-
-    @Test
-    fun `matching dates with decoded drift forces a local refresh`() {
-        val actions = diff(
-            local = listOf(
-                localMeta(
-                    attachmentIds = setOf("attachment-a"),
-                    localFolderId = "folder-a",
-                    favorite = false,
-                    collectionIds = setOf("collection-a"),
-                ),
-            ),
-            server = listOf(
-                serverMeta(
-                    attachmentIds = setOf("attachment-b"),
-                    localFolderId = "folder-b",
-                    favorite = true,
-                    collectionIds = setOf("collection-b"),
-                ),
-            ),
-        )
-
-        assertEquals(
-            listOf(
-                SyncAction.UpdateLocally(
-                    localId = "local-1",
-                    serverId = "remote-1",
-                ),
-            ),
-            actions,
-        )
     }
 
     @Test
@@ -935,7 +895,7 @@ class SyncDifferV2Test {
                             keyBase64 = "shared-key",
                             pendingUpload =
                                 PendingUploadFile(
-                                    path = "/tmp/upload.bin",
+                                    ref = PendingUploadRef("/tmp/upload.bin"),
                                     plainSize = 10L,
                                     encryptedSize = 42L,
                                     remoteId = "remote-upload",

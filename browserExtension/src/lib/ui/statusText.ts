@@ -76,6 +76,7 @@ export function toolbarIcon(status: ExtensionStatus): ToolbarIcon | null {
 /** The page refusals: each has its own text. */
 const REFUSALS: Record<FillRefusal, I18nKey> = {
   no_form: "browser_extension_error_no_form",
+  identity_incomplete: "browser_extension_identity_incomplete",
   card_incomplete: "browser_extension_card_incomplete",
   nothing_to_fill: "browser_extension_error_nothing_to_fill",
   no_otp_field: "browser_extension_error_no_otp_field",
@@ -102,6 +103,7 @@ const ERRORS: Partial<Record<CallError, I18nKey>> = {
   busy: "browser_extension_error_busy",
   disconnected: "browser_extension_error_disconnected",
   pairing_mismatch: "browser_extension_error_pairing_mismatch",
+  popup_unavailable: "browser_extension_error_popup_unavailable",
   unauthorized: "browser_extension_error_unauthorized",
   unsupported_page: "browser_extension_page_unsupported_text",
 };

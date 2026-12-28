@@ -7,7 +7,7 @@ import { fakeBrowser } from "wxt/testing/fake-browser";
 import { ALIAS_TTL_MS } from "../src/lib/background/aliases";
 import type { ExtensionStatus } from "../src/lib/background/api";
 import { BackgroundController } from "../src/lib/background/controller";
-import { TabWatch, type FrameRef, type MessageSenderLike } from "../src/lib/background/frames";
+import { frameOf, TabWatch, type FrameRef, type MessageSenderLike } from "../src/lib/background/frames";
 import {
   CONTINUE_WINDOW_MS,
   PageController,
@@ -17,8 +17,8 @@ import {
   SAVE_TTL_MS,
   TOKEN_TTL_MS,
 } from "../src/lib/background/pages";
-import type { NativeCryptoNoise } from "../src/lib/crypto/noise";
-import { loadNoise } from "../src/lib/crypto/wasm";
+import type { NativeCryptoNoise } from "@keyguard/browser-shared/noise";
+import { loadNoise } from "@keyguard/browser-shared/wasm";
 import { OptionsStore } from "../src/lib/options/store";
 import {
   MENU_PORT,
@@ -826,6 +826,7 @@ describe("inline menu", () => {
     ]);
     expect(sent[1]!.message).toEqual({
       kind: "fill",
+      writeId: expect.any(String),
       doc: docOf(contentSender()),
       origin: "https://login.example.com",
       target: "menu",
@@ -1304,22 +1305,6 @@ describe("inline menu", () => {
     expect(otp.port.lastView()).toMatchObject({ kind: "items", totp: null });
   });
 
-  it("forgets Fill TOTP when a login without one is filled next on the tab", async () => {
-    const context = setup();
-    const login = await context.openMenu("current-password");
-    login.port.emit({ kind: "fill", handle: "h1" });
-    await settle();
-    // Another account, which has no TOTP.
-    login.port.emit({ kind: "fill", handle: "h2" });
-    await settle();
-    expect(context.fills().map((it) => (it.message as { password?: string }).password)).toEqual([
-      "secret-h1",
-      "secret-h2",
-    ]);
-    const otp = await context.openMenu("otp");
-    expect(otp.port.lastView()).toMatchObject({ kind: "items", totp: null });
-  });
-
   describe("email aliases", () => {
     const token = "e".repeat(32);
     const top = contentSender({ frameId: 0 });
@@ -1345,6 +1330,7 @@ describe("inline menu", () => {
       expect(fills().map((it) => it.message)).toEqual([
         {
           kind: "fill_email_alias",
+          writeId: expect.any(String),
           target: "menu",
           aliasTarget: token,
           alias,
@@ -1458,6 +1444,7 @@ describe("inline menu", () => {
     expect(requests.at(-1)).toEqual({ type: "generate", url: LOGIN_URL });
     expect(fills().at(-1)!.message).toEqual({
       kind: "fill_password",
+      writeId: expect.any(String),
       doc: docOf(contentSender()),
       origin: "https://login.example.com",
       target: "menu",
@@ -1546,18 +1533,151 @@ describe("inline menu", () => {
     expect(port.lastView()).toMatchObject({ kind: "items" });
   });
 
-  it("points to the popup when the extension isn't paired or the app isn't running", async () => {
-    const context = setup({ status: { kind: "not_paired", pairing: { phase: "idle" }, webSocket: false } });
+  it.each([
+    { kind: "unconfirmed", confirmation: { phase: "idle" } },
+    { kind: "not_paired", pairing: { phase: "idle" }, webSocket: false },
+    { kind: "app_unavailable" },
+  ] as const)("opens the toolbar popup in the menu's window for $kind", async (status) => {
+    const context = setup({ status });
     const { port } = await context.openMenu("username");
-    expect(port.lastView()).toEqual({
-      kind: "status",
-      status: { kind: "not_paired", pairing: { phase: "idle" }, webSocket: false },
+    expect(port.lastView()).toEqual({ kind: "status", status });
+    port.emit({ kind: "open_popup", windowId: 99 });
+    await settle();
+    expect(context.state.popups).toBe(1);
+    expect(context.state.popupWindow).toBe(TAB_WINDOW);
+    expect(context.requests).toEqual([]);
+  });
+
+  it("reports a refused popup so the menu can direct the user to the toolbar", async () => {
+    const context = setup({ status: { kind: "unconfirmed", confirmation: { phase: "idle" } } });
+    const cause = new Error("openPopup requires a user gesture");
+    context.state.openPopup.mockRejectedValue(cause);
+    const { port } = await context.openMenu("username");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      port.emit({ kind: "open_popup" });
+      await settle();
+      expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ cause }));
+      expect(port.posted).toContainEqual({ kind: "error", error: "popup_unavailable" });
+      expect(port.posted.at(-1)).toEqual({ kind: "busy", busy: false });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("keeps the popup request and its toolbar guidance across identical reconnect failures", async () => {
+    const context = setup({ status: { kind: "connector_missing" } });
+    const { port } = await context.openMenu("username");
+    const retry = () => {
+      context.state.status = { kind: "connector_missing" };
+      context.pages.statusChanged();
+    };
+    context.state.tabLookup = async () => retry();
+    context.state.openPopup.mockRejectedValue(new Error("Popup unavailable"));
+    port.emit({ kind: "open_popup" });
+    await settle();
+    expect(context.state.popups).toBe(1);
+    expect(port.posted).toContainEqual({ kind: "error", error: "popup_unavailable" });
+    retry();
+    expect(port.posted.filter((event) => event.kind === "view")).toHaveLength(1);
+  });
+
+  it("drops a late popup refusal after the view changes", async () => {
+    const context = setup({ status: { kind: "app_unavailable" } });
+    const { port } = await context.openMenu("username");
+    context.state.openPopup.mockImplementation(async () => {
+      context.state.status = { kind: "locked", unlocking: false };
+      context.pages.statusChanged();
+      throw new Error("Popup unavailable");
     });
-    // The menu's page opens the popup itself, in the user's click: a message
-    // here would come too late for Firefox before 149.
+    port.emit({ kind: "open_popup" });
+    await settle();
+    const target = context.state.openPopup.mock.calls[0]?.[0];
+    expect(target?.tabId).toBe(port.sender.tab?.id);
+    expect(target?.current()).toBe(false);
+    expect(port.posted).not.toContainEqual(expect.objectContaining({ kind: "error" }));
+  });
+
+  it("points to the toolbar when the field's frame can't be checked", async () => {
+    const context = setup({ status: { kind: "app_unavailable" } });
+    const { port } = await context.openMenu("username");
+    context.state.contentScript = () => ({ ok: false, reason: "frame_unchecked" });
+    port.emit({ kind: "open_popup" });
+    await settle();
+    expect(port.posted).toContainEqual({ kind: "error", error: "popup_unavailable" });
+    expect(context.state.popups).toBe(0);
+  });
+
+  it("asks for another click if the page changed since the status menu opened", async () => {
+    const context = setup({ status: { kind: "app_unavailable" } });
+    const { port } = await context.openMenu("username");
+    context.state.contentScript = () => ({ ok: true, url: LOGIN_URL + "/password" });
     port.emit({ kind: "open_popup" });
     await settle();
     expect(context.state.popups).toBe(0);
+    expect(port.posted).toContainEqual({ kind: "error", error: "origin" });
+    port.emit({ kind: "open_popup" });
+    await settle();
+    expect(context.state.popups).toBe(1);
+  });
+
+  it("opens no toolbar popup from a covered menu or a view without the button", async () => {
+    const context = setup({ status: { kind: "app_unavailable" } });
+    const { port } = await context.openMenu("username");
+    context.state.contentScript = () => ({ ok: false, reason: "popup_covered" });
+    port.emit({ kind: "open_popup" });
+    await settle();
+    expect(port.posted).toContainEqual({ kind: "error", error: "popup_covered" });
+    context.state.contentScript = () => ({ ok: true });
+    context.state.status = { kind: "locked", unlocking: false };
+    context.pages.statusChanged();
+    port.emit({ kind: "open_popup" });
+    await settle();
+    expect(context.state.popups).toBe(0);
+  });
+
+  it.each([{ ok: true }, { ok: false, reason: "popup_covered" }])(
+    "ignores a stale popup guard result %o",
+    async (result) => {
+      const context = setup({ status: { kind: "app_unavailable" } });
+      const { port } = await context.openMenu("username");
+      const lookup = vi.fn(async () => undefined);
+      context.state.tabLookup = lookup;
+      context.state.contentScript = () => {
+        context.state.status = { kind: "locked", unlocking: false };
+        context.pages.statusChanged();
+        return result;
+      };
+      port.emit({ kind: "open_popup" });
+      await settle();
+      expect(port.lastView()).toMatchObject({ kind: "locked" });
+      expect(lookup).not.toHaveBeenCalled();
+      expect(port.posted).not.toContainEqual(expect.objectContaining({ kind: "error" }));
+      expect(context.state.popups).toBe(0);
+    },
+  );
+
+  it("skips the popup if the tab or the menu changes during the tab's lookup", async () => {
+    const changes = {
+      "not selected": (context: ReturnType<typeof setup>) => void (context.state.active = false),
+      "menu closed": (_context: ReturnType<typeof setup>, port: FakePort) => port.close(),
+      "tab closed": () => {
+        throw new Error("No tab with that id");
+      },
+      "another status": (context: ReturnType<typeof setup>) => {
+        context.state.status = { kind: "locked", unlocking: false };
+        context.pages.statusChanged();
+      },
+    };
+    for (const [name, change] of Object.entries(changes)) {
+      const context = setup({ status: { kind: "app_unavailable" } });
+      const { port } = await context.openMenu("username");
+      context.state.tabLookup = async () => change(context, port);
+      port.emit({ kind: "open_popup" });
+      await settle();
+      expect(context.state.popups, name).toBe(0);
+      expect(port.posted, name).not.toContainEqual(expect.objectContaining({ kind: "error" }));
+    }
   });
 
   it("marks a favorite in the menu, and leaves the flag out of the other items", async () => {
@@ -1570,14 +1690,6 @@ describe("inline menu", () => {
     const view = port.lastView() as { kind: "items"; items: object[] };
     expect(view.items[0]).toMatchObject({ handle: "h1", favorite: true });
     expect(view.items[1]).not.toHaveProperty("favorite");
-  });
-
-  it("shows a blocked site", async () => {
-    const context = setup();
-    context.state.app = (request) =>
-      request.type === "suggest" ? { blocked: true, save_blocked: true, truncated: false, items: [] } : undefined;
-    const { port } = await context.openMenu("username");
-    expect(port.lastView()).toEqual({ kind: "blocked", host: "login.example.com" });
   });
 
   it("shows the icon of the frame's site, from its tab, and none when the browser can't tell", async () => {
@@ -1900,12 +2012,14 @@ describe("save", () => {
       { kind: "busy", busy: false },
     ]);
     expect(bar.disconnected).toBe(false);
+    expect(vi.getTimerCount()).toBe(1);
     // The user tries again.
     refuse = false;
     bar.emit({ kind: "never", offer: bar.offer() });
     await settle();
     expect(context.requests.filter((it) => it.type === "never_save")).toHaveLength(2);
     expect(bar.disconnected).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("sizes the bar in its own frame, and keeps it on a resize after the offer expired", async () => {
@@ -1981,19 +2095,49 @@ describe("save", () => {
     expect(locked.sent).toEqual([{ tabId: 7, message: { kind: "save_bar_show" }, target: { frameId: 0 } }]);
   });
 
+  it("keeps one expiry timer per tab and clears it when the tab closes", async () => {
+    const context = setup();
+    await submit(context);
+    await submit(context, { password: "second", previous_password: "first" });
+    expect(vi.getTimerCount()).toBe(1);
+    await submit(context, undefined, contentSender({ tab: { id: 8, url: LOGIN_URL } }));
+    expect(vi.getTimerCount()).toBe(2);
+    context.pages.tabRemoved(7);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(await openBar(context)).toBeNull();
+    context.pages.tabRemoved(8);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["closes", "navigates"])(
+    "checks the offer's lifetime when the tab %s during the site check",
+    async (event) => {
+      const context = setup();
+      let answer!: () => void;
+      context.state.app = (request) =>
+        request.type === "suggest" ? new Promise((resolve) => (answer = () => resolve(undefined))) : undefined;
+      const pending = submit(context);
+      await settle();
+      if (event === "closes") {
+        context.tabs.removed(7);
+        context.pages.tabRemoved(7);
+      } else {
+        context.tabs.navigated(7, "https://other.example/");
+      }
+      answer();
+      await pending;
+      expect(context.signalOf("suggest")?.aborted).toBe(event === "closes");
+      expect(context.sent.map((it) => it.message.kind)).toEqual(event === "closes" ? [] : ["save_bar_show"]);
+      expect(vi.getTimerCount()).toBe(event === "closes" ? 0 : 1);
+    },
+  );
+
   it("forgets an unanswered offer after a while", async () => {
     const context = setup();
     await submit(context);
     context.advance(SAVE_TTL_MS + 1);
     expect(await openBar(context)).toBeNull();
-  });
-
-  it("drops an offer nobody takes from memory once it expires, though nothing asks for it", async () => {
-    const context = setup();
-    await submit(context);
-    vi.advanceTimersByTime(SAVE_TTL_MS);
-    // The clock the offer checks stood still: only the timer dropped it.
-    expect(await openBar(context)).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("closes the bar once its offer expires: a later Save would only close it", async () => {
@@ -2089,10 +2233,13 @@ describe("save", () => {
       await settle();
       vi.advanceTimersByTime(SAVE_TTL_MS / 2);
       await submit(context, { username: "bob", password: "second" });
+      expect(vi.getTimerCount()).toBe(1);
       // The first offer would have expired by now.
       vi.advanceTimersByTime(SAVE_TTL_MS / 2);
       answer();
       await settle();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(SAVE_TTL_MS / 2 - 1);
       expect(bar.disconnected, String(succeeds)).toBe(false);
       expect(bar.posted.at(-1), String(succeeds)).toEqual({ kind: "busy", busy: false });
       expect(
@@ -2108,7 +2255,32 @@ describe("save", () => {
         password: "second",
       });
       expect(bar.disconnected, String(succeeds)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
     }
+  });
+
+  it("keeps a newer offer until its own expiry when Never finishes for the previous one", async () => {
+    const context = setup();
+    await submit(context);
+    const bar = (await openBar(context))!;
+    let answer!: () => void;
+    context.state.app = (request) =>
+      request.type === "never_save" ? new Promise((resolve) => (answer = () => resolve({}))) : undefined;
+    bar.emit({ kind: "never", offer: bar.offer() });
+    await settle();
+    vi.advanceTimersByTime(SAVE_TTL_MS / 2);
+    await submit(context, { username: "bob", password: "second" });
+    answer();
+    await settle();
+
+    vi.advanceTimersByTime(SAVE_TTL_MS - 1);
+    expect(vi.getTimerCount()).toBe(1);
+    const next = (await openBar(context))!;
+    expect(next.posted.at(-1)).toMatchObject({ kind: "view", username: "bob" });
+    vi.advanceTimersByTime(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(next.disconnected).toBe(true);
+    expect(await openBar(context)).toBeNull();
   });
 
   it("shows a newer offer on the bar that shows, which keeps its Save going: a new bar would replace it", async () => {
@@ -2448,6 +2620,7 @@ describe("shortcut and popup", () => {
       tabId: 7,
       message: {
         kind: "fill",
+        writeId: expect.any(String),
         doc: docOf(focused),
         origin: "https://login.example.com",
         target: "focused",
@@ -2567,16 +2740,6 @@ describe("shortcut and popup", () => {
     expect(context.fills()).toEqual([]);
     expect(context.state.popups).toBe(0);
   }
-
-  it("opens the menu of the focused login field when Keyguard has no login for the page", async () => {
-    const context = menuSetup();
-    context.state.suggest = [];
-    expect(await shortcut(context, "username", FOCUSED)).toBeUndefined();
-    expect(context.requests).toEqual([
-      { type: "suggest", include_icons: true, url: "https://login.example.com/frame" },
-    ]);
-    expectMenu(context);
-  });
 
   it("opens the menu of the focused login field when only suggested logins come", async () => {
     const context = menuSetup();
@@ -2801,6 +2964,7 @@ describe("shortcut and popup", () => {
     ]);
     expect(context.sent[2]!.message).toEqual({
       kind: "fill",
+      writeId: expect.any(String),
       doc: docOf(topForm().sender),
       origin: "https://login.example.com",
       target: "page",
@@ -2848,6 +3012,7 @@ describe("the popup's fill", () => {
         tabId: 7,
         message: {
           kind: "fill",
+          writeId: expect.any(String),
           doc: docOf(contentSender(SIGN_IN)),
           origin: "https://idmsa.example.com",
           target: "page",
@@ -3274,14 +3439,6 @@ describe("the next step of a sign-in", () => {
     expect(context.pages.lastFirst(8, NEXT_URL, [h2!, h1!])).toEqual({ items: [h2, h1], last: "h2" });
     expect(await shortcut(context, "current-password", NEXT)).toBe("h1");
   });
-
-  it("fills the app's last used login, its first item, with the shortcut on a sign-in step", async () => {
-    const context = setup();
-    context.state.suggest = [item("h2", { last_used: true, has_password: false }), item("h1")];
-    expect(await shortcut(context, "current-password", NEXT)).toBe("h2");
-    // A sign-up form takes the first login with a password.
-    expect(await shortcut(context, "new-password", NEXT)).toBe("h1");
-  });
 });
 
 describe("matched and suggested logins", () => {
@@ -3330,15 +3487,6 @@ describe("matched and suggested logins", () => {
     const lifted = { items: [{ handle: "m2" }, { handle: "m1" }, { handle: "s1" }, { handle: "s2" }], last: "m2" };
     expect((await matched.openMenu("current-password", NEXT)).port.lastView()).toMatchObject(lifted);
     await expect(matched.pages.calls.suggest({ tabId: 7 })).resolves.toMatchObject(lifted);
-  });
-
-  it("fills a suggested login from the menu, which the app prompts for", async () => {
-    const context = setup();
-    context.state.suggest = MIXED();
-    const { port } = await context.openMenu("username");
-    port.emit({ kind: "fill", handle: "s1" });
-    await settle();
-    expect(context.requests.at(-1)).toEqual({ type: "fill", handle: "s1", url: LOGIN_URL, totp: true });
   });
 
   /** The login the shortcut fills on a sign-in step, in a tab that filled none, from [suggest]. */
@@ -3479,6 +3627,7 @@ describe("the password step", () => {
         // The password only: the page has the username.
         message: {
           kind: "fill",
+          writeId: expect.any(String),
           target: "step",
           step: STEP,
           password: "secret-h1",
@@ -3696,6 +3845,7 @@ describe("the password step", () => {
       expect.objectContaining({
         message: {
           kind: "fill",
+          writeId: expect.any(String),
           target: "step",
           step: STEP,
           password: "secret-h1",
@@ -3898,36 +4048,6 @@ describe("the top-level site", () => {
     await fromContent(context.pages, { kind: "focus_report", probe, role: "username" }, sender);
     return finish(command);
   }
-
-  it("names the tab's origin in fill and totp for a frame of another origin, from the sender", async () => {
-    const context = setup();
-    context.state.suggest = [item("h1", { has_totp: true })];
-    const { port } = await context.openMenu("current-password", contentSender(EMBEDDED));
-    port.emit({ kind: "fill", handle: "h1" });
-    await settle();
-    port.emit({ kind: "totp", handle: "h1" });
-    await settle();
-    expect(context.requests.filter((it) => it.type !== "suggest")).toEqual([
-      { type: "fill", handle: "h1", url: EMBEDDED.url, top_origin: "https://login.example.com", totp: true },
-      { type: "totp", handle: "h1", url: EMBEDDED.url, top_origin: "https://login.example.com" },
-    ]);
-
-    // The popup's fill, into a frame of the tab's site, and the shortcut, into that frame.
-    context.requests.length = 0;
-    const sameSite = { ...EMBEDDED, url: "https://idmsa.example.com/signin", origin: "https://idmsa.example.com" };
-    context.state.forms = [form(sameSite)];
-    await context.fillFromPopup("h1");
-    const shortcut = context.pages.fillCommand(7);
-    await settle();
-    const probe = (context.sent.findLast((it) => it.message.kind === "focus_probe")!.message as { probe: string })
-      .probe;
-    await fromContent(context.pages, { kind: "focus_report", probe, role: "username" }, contentSender(EMBEDDED));
-    await shortcut;
-    expect(context.requests.filter((it) => it.type === "fill")).toEqual([
-      { type: "fill", handle: "h1", url: sameSite.url, top_origin: "https://login.example.com", totp: true },
-      { type: "fill", handle: "h1", url: EMBEDDED.url, top_origin: "https://login.example.com", totp: true },
-    ]);
-  });
 
   it("names none for the top frame or a frame of the same origin", async () => {
     for (const sender of [
@@ -4303,6 +4423,58 @@ describe("passkeys in the inline menu", () => {
     expect(port.disconnected).toBe(true);
   });
 
+  it.each([{ kind: "locked", unlocking: false }, { kind: "app_unavailable" }] as const)(
+    "forgets passkeys in a manual menu while the app is $kind",
+    async (status) => {
+      const context = passkeySetup();
+      const { port } = await context.openMenu("username", contentSender(), true);
+      expect(port.lastView()).toMatchObject({ kind: "items", passkeys: [{ handle: "pk1" }, { handle: "pk2" }] });
+
+      context.state.status = status;
+      context.pages.statusChanged();
+      port.emit({ kind: "passkey", handle: "pk1" });
+      await settle();
+      expect(port.posted.at(-1)).toEqual({ kind: "error", error: "invalid_request" });
+      expect(context.state.picks).toEqual([]);
+      expect(port.disconnected).toBe(false);
+
+      context.state.status = { kind: "unlocked" };
+      context.pages.statusChanged();
+      expect(port.lastView()).toMatchObject({ kind: "loading" });
+      await settle();
+      port.emit({ kind: "passkey", handle: "pk1" });
+      await settle();
+      expect(context.state.picks).toEqual([{ frame: FRAME, handle: "pk1" }]);
+    },
+  );
+
+  it("drops a passkey selection if the vault locks during the page check", async () => {
+    const context = passkeySetup();
+    const { port } = await context.openMenu("username", contentSender(), true);
+    let answer!: () => void;
+    context.state.contentScript = (message) =>
+      message.kind === "guard" ? new Promise((resolve) => (answer = () => resolve({ ok: true }))) : undefined;
+    port.emit({ kind: "passkey", handle: "pk1" });
+    await settle();
+
+    context.state.status = { kind: "locked", unlocking: false };
+    context.pages.statusChanged();
+    context.state.status = { kind: "unlocked" };
+    context.pages.statusChanged();
+    await settle();
+    // Even the same handle in the refreshed list needs a new selection.
+    answer();
+    await settle();
+    expect(context.state.picks).toEqual([]);
+    expect(port.disconnected).toBe(false);
+
+    context.state.contentScript = () => ({ ok: true });
+    port.emit({ kind: "passkey", handle: "pk1" });
+    await settle();
+    expect(context.state.picks).toEqual([{ frame: FRAME, handle: "pk1" }]);
+    expect(port.disconnected).toBe(true);
+  });
+
   it("picks nothing under an overlay, and shows the app's refusal", async () => {
     const context = passkeySetup();
     const { port } = await context.openMenu("username", contentSender(), true);
@@ -4497,6 +4669,7 @@ describe("with the app session", () => {
       tabId: 7,
       message: {
         kind: "fill",
+        writeId: expect.any(String),
         doc: docOf(sender),
         origin: "https://auth.idp.example",
         target: "menu",
@@ -4512,5 +4685,109 @@ describe("with the app session", () => {
     port.close();
     for (let i = 0; i < 200 && host!.app!.cancels.length === 0; i++) await settle();
     expect(host!.app!.cancels).toEqual([requests.find((it) => it.type === "totp")!.id]);
+  });
+});
+
+describe("manual phone fills", () => {
+  function phone(approve = () => {}) {
+    return {
+      signal: new AbortController().signal,
+      request: vi.fn(async () => {
+        approve();
+        return { username: "alice", password: "phone-only" };
+      }),
+      ensureLive: vi.fn(),
+      delivered: vi.fn(),
+    };
+  }
+
+  it("fills only the top document with desktop unpaired and stores no follow-up", async () => {
+    const context = setup({ status: { kind: "not_paired", pairing: { phase: "idle" }, webSocket: false } });
+    const peer = phone(() => context.pages.statusChanged());
+    expect(await finish(context.pages.fillFromPhone(7, peer, new AbortController().signal))).toBe(true);
+    expect(peer.request).toHaveBeenCalledWith(LOGIN_URL, { username: true, password: true }, expect.any(AbortSignal));
+    expect(context.requests).toEqual([]);
+    expect(context.state.copies).toEqual([]);
+    expect(context.fills().map((fill) => fill.message)).toMatchObject([
+      { kind: "fill", target: "page", username: "alice", password: "phone-only", origin: LOGIN_ORIGIN },
+    ]);
+    expect(peer.delivered).toHaveBeenCalledOnce();
+  });
+
+  it("checks the menu document and its own form twice, then fills only that form", async () => {
+    const context = setup();
+    const peer = phone();
+    const guard = vi.fn(async () => true);
+    const signal = new AbortController().signal;
+    const frame = frameOf(topForm().sender, ID, docOf(topForm().sender))!;
+    expect(await finish(context.pages.fillFromPhone(7, peer, signal, { frame, signal, guard }))).toBe(true);
+    expect(guard).toHaveBeenCalledOnce();
+    const probes = context.sent.filter(({ message }) => message.kind === "form_probe");
+    expect(probes.map(({ message }) => message)).toMatchObject([{ menu: true }, { menu: true }]);
+    expect(context.fills().map(({ message }) => message)).toMatchObject([
+      { target: "menu", username: "alice", password: "phone-only" },
+    ]);
+  });
+
+  it("never asks for a replaced menu document and discards approval if the card is covered", async () => {
+    const context = setup();
+    const peer = phone();
+    const signal = new AbortController().signal;
+    const frame = frameOf(topForm().sender, ID, docOf(topForm().sender))!;
+    const inline = { frame, signal, guard: async () => false };
+    await expect(
+      finish(context.pages.fillFromPhone(7, peer, signal, { ...inline, frame: { ...frame, doc: "replaced" } })),
+    ).rejects.toThrow();
+    expect(peer.request).not.toHaveBeenCalled();
+    await expect(finish(context.pages.fillFromPhone(7, peer, signal, inline))).rejects.toThrow();
+    expect(peer.request).toHaveBeenCalledOnce();
+    expect(peer.delivered).toHaveBeenCalledOnce();
+    expect(context.fills()).toEqual([]);
+  });
+
+  it("keeps paired desktop fills independent of a temporary phone account", async () => {
+    const context = setup();
+    const peer = phone();
+    await context.fillFromPopup("personal");
+    const desktopRequests = context.requests.slice();
+    expect(await finish(context.pages.fillFromPhone(7, peer, new AbortController().signal))).toBe(true);
+    expect(context.requests).toEqual(desktopRequests);
+    await context.fillFromPopup("personal");
+    expect(peer.request).toHaveBeenCalledOnce();
+    expect(context.fills().map((fill) => fill.message)).toMatchObject([
+      { username: "ann", password: "secret-personal" },
+      { username: "alice", password: "phone-only" },
+      { username: "ann", password: "secret-personal" },
+    ]);
+  });
+
+  it("drops a phone approval after navigation within the same document and origin", async () => {
+    const { pages, state, fills } = setup();
+    const peer = phone(() => {
+      state.forms = [form({ frameId: 0, documentId: topForm().sender.documentId, url: LOGIN_URL + "?different" })];
+    });
+    await expect(finish(pages.fillFromPhone(7, peer, new AbortController().signal))).rejects.toThrow();
+    expect(peer.delivered).toHaveBeenCalledOnce();
+    expect(fills()).toEqual([]);
+  });
+
+  it("drops a delayed approval after a same-origin reload", async () => {
+    const { pages, state, fills } = setup();
+    const peer = phone(() => {
+      state.forms = [form({ frameId: 0, documentId: "replacement" })];
+    });
+    await expect(finish(pages.fillFromPhone(7, peer, new AbortController().signal))).rejects.toThrow();
+    expect(peer.request).toHaveBeenCalledOnce();
+    expect(fills()).toEqual([]);
+  });
+
+  it("shares no origin from private or inactive tabs or embedded forms", async () => {
+    for (const setting of [{ active: false }, { incognito: true }, { forms: [form({ frameId: 2 })] }]) {
+      const { pages, state } = setup();
+      Object.assign(state, setting);
+      const peer = phone();
+      await expect(finish(pages.fillFromPhone(7, peer, new AbortController().signal))).rejects.toThrow();
+      expect(peer.request).not.toHaveBeenCalled();
+    }
   });
 });

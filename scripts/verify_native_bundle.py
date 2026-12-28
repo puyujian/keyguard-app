@@ -9,6 +9,8 @@ import os
 import plistlib
 import subprocess
 import sys
+import tempfile
+import zipfile
 import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -196,15 +198,15 @@ def find_resources(root: Path, target_platform: str) -> Path:
     return candidates[0]
 
 
-def inspect_desktop(root: Path, target_platform: str, arch: str) -> None:
+def inspect_desktop(root: Path, target_platform: str, arch: str, msix_flavor: str | None = None) -> None:
     if not root.is_dir():
         raise InspectionError(f"{root}: expected an extracted/installed package directory")
     if target_platform == "windows":
         inspect_windows_runtime(root, arch)
-        if (root / "AppxManifest.xml").is_file():
+        if msix_flavor or (root / "AppxManifest.xml").is_file():
             inspect_msix_passkey_provider(root)
             inspect_msix_browser_host_alias(root)
-            inspect_msix_cli_alias(root)
+            inspect_msix_cli_alias(root, msix_flavor)
             inspect_msix_startup(root)
     resources = find_resources(root, target_platform)
     suffix = LIBRARY_SUFFIX[target_platform]
@@ -307,6 +309,26 @@ def inspect_msix_startup(root: Path) -> None:
     print(f"OK {root} (opt-in startup task and launch intent)")
 
 
+def inspect_portable_zip(directory: Path, arch: str) -> None:
+    suffix = "x64" if arch == "x86_64" else "arm64"
+    packages = list(directory.glob("*.zip"))
+    if len(packages) != 1 or not packages[0].match(f"Keyguard-*-windows-{suffix}-portable.zip"):
+        raise InspectionError(f"{directory}: expected one {suffix} portable ZIP")
+    with tempfile.TemporaryDirectory(prefix="Keyguard portable ") as temp:
+        root = Path(temp) / "Keyguard"
+        with zipfile.ZipFile(packages[0]) as package:
+            package.extractall(temp)
+        config = root / "app/Keyguard.cfg"
+        options = config.read_text(encoding="utf-8").splitlines()
+        if options.count("java-options=-Dkeyguard.distribution=portable") != 1 or (root / "data").exists():
+            raise InspectionError(f"{config}: expected a portable launcher with no bundled profile")
+        inspect_desktop(root, "windows", arch)
+        inspect_dependency_policy([root])
+        run_smoke(root, "windows")
+        if not (root / "data").is_dir():
+            raise InspectionError("The portable launcher did not initialize its own profile")
+
+
 def inspect_windows_runtime(root: Path, arch: str) -> None:
     try:
         launcher = find_windows_launcher(root)
@@ -364,8 +386,8 @@ def inspect_msix_browser_host_alias(root: Path) -> None:
     print(f"OK {root} (browser connector execution alias)")
 
 
-def inspect_msix_cli_alias(root: Path) -> None:
-    """The CLI alias must activate the bundled console binary from its own application entry."""
+def inspect_msix_cli_alias(root: Path, flavor: str | None = None) -> None:
+    """Only sideload packages can register the hidden CLI until the Store grants HeadlessAppBypass."""
     try:
         manifest = ET.parse(root / "AppxManifest.xml")
         ns = {
@@ -377,6 +399,18 @@ def inspect_msix_cli_alias(root: Path) -> None:
         subsystem = f"{{{desktop4}}}Subsystem"
         executable = r"app\resources\keyguard.exe"
         apps = manifest.findall("appx:Applications/appx:Application", ns)
+        options = (root / "app/Keyguard.cfg").read_text(encoding="utf-8").splitlines()
+        is_store = "java-options=-Dkeyguard.distribution=msix-store" in options
+        if flavor and is_store != (flavor == "store"):
+            raise ValueError(f"launcher distribution does not match the {flavor} package")
+        if is_store:
+            hidden = manifest.find(".//uap:VisualElements[@AppListEntry='none']", ns)
+            if hidden is not None or any(app.get("Id") == "KeyguardCli" for app in apps):
+                raise ValueError("Store package must not declare a hidden application or KeyguardCli")
+            if any(element.get("Alias", "").lower() == "keyguard.exe" for element in manifest.iter()):
+                raise ValueError("Store package must not register the CLI alias")
+            print(f"OK {root} (Store package without a hidden CLI application)")
+            return
         aliases = [
             (app, extension, alias)
             for app in apps
@@ -495,10 +529,15 @@ def inspect_dependency_policy(paths: Sequence[Path]) -> None:
 def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
+    portable = modes.add_parser("portable", help="extract and verify a Windows portable ZIP")
+    portable.add_argument("root", type=Path)
+    portable.add_argument("--arch", choices=("x86_64", "aarch64"), required=True)
     desktop = modes.add_parser("desktop", help="inspect and execute a final Desktop package")
     desktop.add_argument("root", type=Path)
     desktop.add_argument("--platform", choices=tuple(LIBRARY_SUFFIX), required=True)
     desktop.add_argument("--arch", choices=("x86_64", "aarch64"), required=True)
+    desktop.add_argument("--msix-flavor", choices=("store", "sideload"),
+                         help="require an MSIX manifest and check the launcher's distribution")
     launch = desktop.add_mutually_exclusive_group()
     launch.add_argument("--launcher", type=Path)
     launch.add_argument("--flatpak-app-id")
@@ -519,8 +558,10 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_arguments(sys.argv[1:] if argv is None else argv)
     try:
-        if args.mode == "desktop":
-            inspect_desktop(args.root, args.platform, args.arch)
+        if args.mode == "portable":
+            inspect_portable_zip(args.root, args.arch)
+        elif args.mode == "desktop":
+            inspect_desktop(args.root, args.platform, args.arch, args.msix_flavor)
             if args.platform == "macos":
                 inspect_safari_extension(args.root, args.arch, args.require_safari_extension)
             inspect_dependency_policy([args.root])

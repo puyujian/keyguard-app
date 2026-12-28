@@ -31,6 +31,7 @@ import com.artemchep.keyguard.common.service.imports.impl.bitwarden.BitwardenJso
 import com.artemchep.keyguard.common.service.imports.impl.bitwarden.BitwardenJsonImporter
 import com.artemchep.keyguard.common.service.imports.impl.keyguard.keyguardImportFormat
 import com.artemchep.keyguard.common.service.imports.impl.readBytesCapped
+import com.artemchep.keyguard.util.io.SourceTooLargeException
 import com.artemchep.keyguard.util.io.decodeTextDetectingEncoding
 import com.artemchep.keyguard.util.zip.ZipPasswordException
 import kotlin.time.Instant
@@ -70,6 +71,7 @@ class BackupImportServiceImpl(
     override suspend fun open(
         store: BackupStoreConfig,
         password: Password?,
+        expectedRepoId: String?,
     ): ImportOpenResult {
         // Owned here until a success hands it to the caller. A cancelled open
         // closes it too, including one whose result is lost as it returns.
@@ -81,7 +83,7 @@ class BackupImportServiceImpl(
                         return@withContext ImportOpenResult.Failure(e.toOpenError(password))
                     }
                 openedStore = objectStore
-                runCatchingNonFatal { openRepository(objectStore, password) }
+                runCatchingNonFatal { openRepository(objectStore, password, expectedRepoId) }
                     .getOrElse { e -> ImportOpenResult.Failure(e.toOpenError(password)) }
             }
             if (result is ImportOpenResult.Success) {
@@ -100,10 +102,12 @@ class BackupImportServiceImpl(
     private suspend fun openRepository(
         store: BackupObjectStore,
         password: Password?,
+        expectedRepoId: String?,
     ): ImportOpenResult {
         // Read first: it fails on a wrong password, while reading the indexes
         // without one would answer an empty repository.
         val metadata = backupRepository.readMetadata(store, password)
+            ?.takeIf { expectedRepoId == null || it.repoId == expectedRepoId }
             ?: return ImportOpenResult.Failure(BackupImportError.NotFound)
         val indexes = backupRepository.readIndexes(store, metadata, password)
         val index = mergeBackupIndexes(indexes).index
@@ -161,7 +165,10 @@ class BackupImportServiceImpl(
                 } ?: ImportResult.Failure(ImportError.Parse)
             }.getOrElse { e ->
                 val error = when (e) {
-                    is ImportTooLargeException -> ImportError.TooLarge
+                    is ImportTooLargeException,
+                    is SourceTooLargeException,
+                    -> ImportError.TooLarge
+
                     is BackupObjectStoreException,
                     is IOException,
                     -> ImportError.Unreadable
@@ -203,6 +210,8 @@ class BackupImportServiceImpl(
                 store = store,
                 objectPassword = blob.encryption.toPassword(),
                 blobPath = blob.path,
+                // A second write would leave the first staged file without an owner.
+                allowReadReplay = false,
             ) { source ->
                 sink.write(ref, source)
             } ?: error("Backup blob '$blobId' is missing.")
@@ -248,6 +257,8 @@ private fun BackupSnapshotManifest.attachmentRefs(
 private fun Throwable.toOpenError(
     password: Password?,
 ): ImportOpenError = when (this) {
+    is SourceTooLargeException -> ImportError.TooLarge
+
     is ZipPasswordException -> if (password == null) {
         ImportError.PasswordRequired
     } else {

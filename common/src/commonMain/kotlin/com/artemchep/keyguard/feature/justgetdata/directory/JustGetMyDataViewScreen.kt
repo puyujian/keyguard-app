@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,19 +22,19 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import com.artemchep.keyguard.common.model.Loadable
 import com.artemchep.keyguard.common.model.getOrNull
+import com.artemchep.keyguard.common.service.justgetmydata.JustGetMyDataServiceInfo
 import com.artemchep.keyguard.feature.dialog.Dialog
+import com.artemchep.keyguard.feature.home.vault.component.ItemGroup
+import com.artemchep.keyguard.feature.justdeleteme.directory.FlatSendEmailItem
 import com.artemchep.keyguard.feature.justgetdata.AhDifficulty
-import com.artemchep.keyguard.feature.navigation.LocalNavigationController
 import com.artemchep.keyguard.feature.navigation.NavigationIcon
-import com.artemchep.keyguard.feature.navigation.NavigationIntent
+import com.artemchep.keyguard.feature.servicedirectory.ServiceDirectoryViewState
 import com.artemchep.keyguard.feature.tfa.directory.FlatLaunchBrowserItem
 import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.res.*
-import com.artemchep.keyguard.ui.FlatItem
 import com.artemchep.keyguard.ui.MediumEmphasisAlpha
+import com.artemchep.keyguard.ui.ProvideScaffoldLocalValues
 import com.artemchep.keyguard.ui.ScaffoldColumn
-import com.artemchep.keyguard.ui.icons.ChevronIcon
-import com.artemchep.keyguard.ui.icons.IconBox
 import com.artemchep.keyguard.ui.icons.KeyguardTwoFa
 import com.artemchep.keyguard.ui.icons.icon
 import com.artemchep.keyguard.ui.markdown.MarkdownText
@@ -64,7 +63,7 @@ fun JustGetMyDataViewDialogScreen(
 @Composable
 fun JustGetMyDataViewDialogScreen(
     args: JustGetMyDataViewDialogRoute.Args,
-    loadableState: Loadable<JustGetMyDataViewState>,
+    loadableState: Loadable<ServiceDirectoryViewState<JustGetMyDataServiceInfo>>,
 ) {
     Dialog(
         icon = icon(Icons.Outlined.KeyguardTwoFa),
@@ -78,11 +77,8 @@ fun JustGetMyDataViewDialogScreen(
                 }
 
                 is Loadable.Ok -> {
-                    val title = loadableState.value.content.getOrNull()
-                        ?.model?.name
-                        .orEmpty()
                     Text(
-                        text = title,
+                        text = loadableState.value.model.name,
                     )
                 }
             }
@@ -99,10 +95,13 @@ fun JustGetMyDataViewDialogScreen(
             )
         },
         content = {
-            Column {
-                Content(
-                    args = args,
-                )
+            // The rows of a dialog are not cards.
+            ProvideScaffoldLocalValues(expressive = false) {
+                Column {
+                    Content(
+                        args = args,
+                    )
+                }
             }
         },
         contentScrollable = true,
@@ -136,7 +135,7 @@ fun JustGetMyDataViewFullScreen(
 @Composable
 fun JustGetMyDataViewFullScreen(
     args: JustGetMyDataViewDialogRoute.Args,
-    loadableState: Loadable<JustGetMyDataViewState>,
+    loadableState: Loadable<ServiceDirectoryViewState<JustGetMyDataServiceInfo>>,
 ) {
     val scrollBehavior = ToolbarBehavior.behavior()
     ScaffoldColumn(
@@ -155,11 +154,8 @@ fun JustGetMyDataViewFullScreen(
                         }
 
                         is Loadable.Ok -> {
-                            val title = loadableState.value.content.getOrNull()
-                                ?.model?.name
-                                .orEmpty()
                             Text(
-                                text = title,
+                                text = loadableState.value.model.name,
                             )
                         }
                     }
@@ -173,7 +169,7 @@ fun JustGetMyDataViewFullScreen(
     ) {
         AhDifficulty(
             modifier = Modifier
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = Dimens.textHorizontalPadding),
             model = args.model,
         )
         Spacer(
@@ -194,7 +190,7 @@ fun ColumnScope.Content(
     if (notes != null) {
         MarkdownText(
             modifier = Modifier
-                .padding(horizontal = Dimens.horizontalPadding),
+                .padding(horizontal = Dimens.textHorizontalPadding),
             markdown = notes,
         )
         Spacer(
@@ -203,44 +199,26 @@ fun ColumnScope.Content(
         )
     }
 
-    val navigationController by rememberUpdatedState(LocalNavigationController.current)
-
-    val updatedEmail by rememberUpdatedState(args.model.email)
-    if (updatedEmail != null) {
-        FlatItem(
-            elevation = 1.dp,
-            leading = {
-                IconBox(Icons.Outlined.Email)
-            },
-            title = {
-                Text(
-                    text = stringResource(Res.string.justdeleteme_send_email_title),
-                )
-            },
-            trailing = {
-                ChevronIcon()
-            },
-            onClick = {
-                // Open the email, if it's available.
-                updatedEmail?.let {
-                    val intent = NavigationIntent.NavigateToEmail(
-                        it,
-                        subject = args.model.emailSubject,
-                        body = args.model.emailBody,
-                    )
-                    navigationController.queue(intent)
-                }
-            },
-            enabled = updatedEmail != null,
-        )
-    }
-
+    val email = args.model.email
     val websiteUrl = args.model.url
-    if (websiteUrl != null) {
-        FlatLaunchBrowserItem(
-            title = stringResource(Res.string.uri_action_launch_website_title),
-            url = websiteUrl,
-        )
+    ItemGroup {
+        if (email != null) {
+            item("email") {
+                FlatSendEmailItem(
+                    email = email,
+                    subject = args.model.emailSubject,
+                    body = args.model.emailBody,
+                )
+            }
+        }
+        if (websiteUrl != null) {
+            item("website") {
+                FlatLaunchBrowserItem(
+                    title = stringResource(Res.string.uri_action_launch_website_title),
+                    url = websiteUrl,
+                )
+            }
+        }
     }
 
     Spacer(
@@ -250,7 +228,7 @@ fun ColumnScope.Content(
 
     PoweredByJustGetMyData(
         modifier = Modifier
-            .padding(horizontal = Dimens.horizontalPadding)
+            .padding(horizontal = Dimens.textHorizontalPadding)
             .fillMaxWidth(),
     )
 }

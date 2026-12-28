@@ -70,8 +70,8 @@ struct AuthRequestContent: View {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Button(L10n.sync, systemImage: "arrow.clockwise") { model.reload() }
-                        .help(L10n.sync)
+                    Button(L10n.authRequestsRefresh, systemImage: "arrow.clockwise") { model.reload() }
+                        .help(L10n.authRequestsRefresh)
                         .keyboardShortcut("r", modifiers: .command)
                 }
             }
@@ -270,10 +270,10 @@ private struct AuthRequestButtonLabel: View {
             if let countdown {
                 Text(verbatim: "(\(countdown))")
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .fixedSize()
             }
         }
-        .lineLimit(1)
+        .fixedSize(horizontal: false, vertical: true)
         #if os(iOS)
         .frame(maxWidth: .infinity)
         #endif
@@ -341,19 +341,6 @@ func authRequestSubtitle(ipAddress: String?, creationDate: Date, now: Date) -> S
         .compactMap { $0 }
         .filter { !$0.isEmpty }
         .joined(separator: " · ")
-}
-
-/// The time since [date] in whole units, as the shared `rememberLocalizedRelativeTime` counts
-/// it: "now" under a minute.
-private func relativeTimeShort(since date: Date, now: Date) -> String {
-    let minutes = Int(max(0, now.timeIntervalSince(date)) / 60)
-    let hours = minutes / 60
-    let days = hours / 24
-    if days >= 7 { return L10n.relativeTimeWeekShort(String(days / 7)) }
-    if days > 0 { return L10n.relativeTimeDayShort(String(days)) }
-    if hours > 0 { return L10n.relativeTimeHourShort(String(hours)) }
-    if minutes > 0 { return L10n.relativeTimeMinuteShort(String(minutes)) }
-    return L10n.relativeTimeJustNowShort
 }
 
 /// The time left to answer a request, as the shared screens count it down: seconds under a

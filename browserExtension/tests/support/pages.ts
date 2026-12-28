@@ -181,7 +181,13 @@ export interface Sent {
 
 /** The app and the browser around a PageController. */
 export function setup(
-  options: { locale?: string; documentIds?: boolean; status?: ExtensionStatus; capabilities?: Capability[] } = {},
+  options: {
+    locale?: string;
+    documentIds?: boolean;
+    status?: ExtensionStatus;
+    capabilities?: Capability[];
+    phone?: PageDeps["phone"];
+  } = {},
 ) {
   let clock = 1_000_000;
   let tokens = 0;
@@ -196,6 +202,7 @@ export function setup(
     popups: 0,
     /** The window of the last popup the background opened; `undefined` for the current one. */
     popupWindow: undefined as number | undefined,
+    openPopup: vi.fn<PageDeps["openPopup"]>().mockResolvedValue(undefined),
     /** Whether the tab is in a private window, as `tabs.get` tells the popup's calls and the shortcut. */
     incognito: false,
     /** Whether the tab is the selected one of its window, as `tabs.get` tells. */
@@ -244,6 +251,10 @@ export function setup(
   };
 
   const app: AppAccess = {
+    vaultGuard() {
+      const { sessionId, status } = state;
+      return () => state.status.kind === "unlocked" && status === state.status && sessionId === state.sessionId;
+    },
     get snapshot() {
       return state.status;
     },
@@ -287,6 +298,7 @@ export function setup(
   const deps: PageDeps = {
     extensionId: ID,
     locale: options.locale,
+    phone: options.phone,
     app,
     options: new OptionsStore(fakeBrowser.storage.local),
     passkeys: {
@@ -322,7 +334,14 @@ export function setup(
       if (message.kind !== "form_probe") return undefined;
       if (state.forms === null) throw new Error("Could not establish connection. Receiving end does not exist.");
       for (const { sender, focusedAt, writable } of state.forms) {
-        const report = { kind: "form_report", probe: message.probe, focused_at: focusedAt, writable };
+        const report = {
+          kind: "form_report",
+          probe: message.probe,
+          focused_at: focusedAt,
+          writable,
+          username: writable,
+          password: writable,
+        };
         realSetTimeout(() => void fromContent(pages, report, sender), 0);
       }
       return null;
@@ -340,9 +359,10 @@ export function setup(
     },
     siteIcon: async (tabId, url, inPage) => state.siteIcon(tabId, url, inPage),
     tabs: new TabWatch(),
-    openPopup: async (windowId) => {
+    openPopup: async (target) => {
       state.popups++;
-      state.popupWindow = windowId;
+      state.popupWindow = target?.windowId;
+      await state.openPopup(target);
     },
     copyText: async (text) => {
       if (state.copyGate !== null) await state.copyGate;

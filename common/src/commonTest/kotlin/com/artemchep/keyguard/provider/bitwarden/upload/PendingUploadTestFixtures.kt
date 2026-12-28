@@ -2,7 +2,6 @@ package com.artemchep.keyguard.provider.bitwarden.upload
 
 import kotlin.test.assertContentEquals
 import kotlin.time.Instant
-import kotlinx.io.Source
 
 /**
  * Asserts that borrowed key material was zeroed once its operation finished.
@@ -11,18 +10,20 @@ internal fun assertKeyCleared(
     key: ByteArray,
 ) = assertContentEquals(ByteArray(key.size), key)
 
+/** Absolute path for installed-profile fixtures only. */
+internal val PendingUploadFile.path: String get() = ref.absolutePath().value
+
 internal fun pendingUploadFile(
     path: String,
 ) = PendingUploadFile(
-    path = path,
+    ref = PendingUploadRef(path),
     plainSize = 123L,
     encryptedSize = 321L,
 )
 
 internal data class SweepCall(
-    val accountId: String,
-    val namespace: String,
-    val referencedPaths: Set<String>,
+    val scope: PendingUploadScope,
+    val references: Set<PendingUploadRef>,
     val olderThan: Instant,
 )
 
@@ -33,7 +34,6 @@ internal data class SweepCall(
  */
 internal class StagingPendingUploadCoordinator(
     stagedUploads: List<PendingUploadFile> = emptyList(),
-    private val stageFailure: Throwable? = null,
 ) : PendingUploadCoordinator by FailingPendingUploadCoordinator {
     private val stagedUploads = ArrayDeque(stagedUploads)
 
@@ -58,7 +58,6 @@ internal class StagingPendingUploadCoordinator(
             fileKey = fileKey.decodeToString(),
         )
         stageFileKeyRefs += fileKey
-        stageFailure?.let { failure -> throw failure }
         return stagedUploads.removeFirstOrNull()
             ?: error("No staged upload prepared for test")
     }
@@ -71,56 +70,6 @@ internal class StagingPendingUploadCoordinator(
 }
 
 /**
- * Test staging service whose operations fail unless a test overrides the
- * behavior it expects to exercise.
- */
-internal object FailingEncryptedFilePendingUploadService : EncryptedFilePendingUploadService {
-    override suspend fun stage(
-        accountId: String,
-        namespace: String,
-        fileId: String,
-        sourceUri: String,
-        fileKey: ByteArray,
-    ): PendingUploadFile = unexpectedCall("stage")
-
-    override suspend fun stage(
-        accountId: String,
-        namespace: String,
-        fileId: String,
-        source: Source,
-        fileKey: ByteArray,
-    ): PendingUploadFile = unexpectedCall("stage")
-
-    override suspend fun readPlaintext(
-        pendingUpload: PendingUploadFile,
-        fileKey: ByteArray,
-    ): ByteArray = unexpectedCall("readPlaintext")
-
-    override suspend fun markUploaded(
-        pendingUpload: PendingUploadFile,
-    ): Unit = unexpectedCall("markUploaded")
-
-    override suspend fun isUploaded(
-        pendingUpload: PendingUploadFile,
-    ): Boolean = unexpectedCall("isUploaded")
-
-    override suspend fun delete(
-        pendingUpload: PendingUploadFile,
-    ): Unit = unexpectedCall("delete")
-
-    override suspend fun sweepOrphans(
-        accountId: String,
-        namespace: String,
-        referencedPaths: Set<String>,
-        olderThan: Instant,
-    ): Unit = unexpectedCall("sweepOrphans")
-
-    private fun unexpectedCall(
-        operation: String,
-    ): Nothing = error("Unexpected pending-upload staging call: $operation")
-}
-
-/**
  * Records orphan sweeps, optionally failing the sweep of a given namespace.
  */
 internal class SweepRecordingEncryptedFilePendingUploadService(
@@ -129,17 +78,15 @@ internal class SweepRecordingEncryptedFilePendingUploadService(
     val sweepCalls = mutableListOf<SweepCall>()
 
     override suspend fun sweepOrphans(
-        accountId: String,
-        namespace: String,
-        referencedPaths: Set<String>,
+        scope: PendingUploadScope,
+        references: Set<PendingUploadRef>,
         olderThan: Instant,
     ) {
         sweepCalls += SweepCall(
-            accountId = accountId,
-            namespace = namespace,
-            referencedPaths = referencedPaths,
+            scope = scope,
+            references = references,
             olderThan = olderThan,
         )
-        sweepFailures[namespace]?.let { failure -> throw failure }
+        sweepFailures[scope.namespace]?.let { failure -> throw failure }
     }
 }

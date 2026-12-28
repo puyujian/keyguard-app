@@ -208,6 +208,37 @@ EXTRA_APPS = [
             ]
         }
     },
+    # LibreCaBLE
+    # Certificate verified from https://github.com/GN998/LibreCaBLE/releases/tag/v1.8.9
+    {
+        "type": "android",
+        "info": {
+            "package_name": "io.github.gn998.librecable",
+            "signatures": [
+                {
+                    "build": "release",
+                    "cert_fingerprint_sha256": "86:44:E2:17:76:07:C7:5C:BC:B7:E3:DE:0E:AB:3E:BB:E6:3B:0B:59:56:BC:1C:A0:DB:EC:53:3E:49:31:1F:E1"
+                }
+            ]
+        }
+    },
+    # Aerium
+    # https://github.com/aerium-browser/aerium-browser-core
+    # Certificate verified from https://github.com/aerium-browser/aerium-browser-core/releases/tag/v160.0.8195.15
+    # The app rotated its key: this is the original certificate, the one Android matches on every
+    # version. The README lists it as the one for Android 12 and older.
+    {
+        "type": "android",
+        "info": {
+            "package_name": "com.aeriumbrowser.android",
+            "signatures": [
+                {
+                    "build": "release",
+                    "cert_fingerprint_sha256": "BD:ED:28:12:DF:1D:31:54:C0:1A:E7:13:89:D4:52:D9:21:00:02:00:D4:66:C1:90:4D:9A:DF:A8:45:68:5D:D4"
+                }
+            ]
+        }
+    },
 ]
 
 response = requests.get(

@@ -7,6 +7,7 @@ data class WebDavSettingsState(
     // The URL must only be written through onUrlChange, which
     // also invalidates the remembered browse root.
     val url: State<String>,
+    val urlRevision: State<Int>,
     val username: MutableState<String>,
     val password: MutableState<String>,
     val error: Error?,
@@ -14,7 +15,7 @@ data class WebDavSettingsState(
     val onUrlChange: (String) -> Unit,
     val onBrowse: () -> Unit,
     val onSave: () -> Unit,
-    val onTestConnection: () -> Unit,
+    val onTestConnection: (() -> Unit)?,
 ) {
     enum class Error {
         UrlRequired,

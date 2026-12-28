@@ -30,12 +30,11 @@ import com.artemchep.keyguard.res.*
 import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.ui.ContextItem
 import com.artemchep.keyguard.ui.FlatItemAction
-import com.artemchep.keyguard.ui.Selection
 import com.artemchep.keyguard.ui.buildContextItems
 import com.artemchep.keyguard.ui.icons.icon
+import com.artemchep.keyguard.ui.selection.SelectionContent
 import com.artemchep.keyguard.ui.selection.SelectionItem
-import com.artemchep.keyguard.ui.selection.deselect
-import com.artemchep.keyguard.ui.selection.removeMissingSelection
+import com.artemchep.keyguard.ui.selection.selectionFlow
 import com.artemchep.keyguard.ui.selection.selectionHandle
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -122,22 +121,20 @@ suspend fun RememberStateFlowScope.vaultViewPasswordHistoryScreenStateProducer(
                 .firstOrNull { it.id == itemId }
         }
         .distinctUntilChanged()
+        .shareInScreenScope()
+
+    data class HistoryRead(val entry: DSecret.Login.PasswordHistory, val revision: Long)
 
     val itemsRawFlow = secretFlow
-        .map { secretOrNull ->
-            secretOrNull
-                ?.passwordHistory
-                .orEmpty()
+        .map { secret ->
+            secret?.passwordHistory?.map { HistoryRead(it, secret.revision) }.orEmpty()
         }
         .distinctUntilChanged()
         .shareInScreenScope()
-    selectionHandle.removeMissingSelection(
-        scope = screenScope,
-        itemsFlow = itemsRawFlow,
-    ) { it.id }
 
     suspend fun onDeleteByItems(
         items: List<DSecret.Login.PasswordHistory>,
+        revision: Long,
     ) {
         val title = if (items.size > 1) {
             translate(Res.string.passwordhistory_delete_many_confirmation_title)
@@ -154,10 +151,7 @@ suspend fun RememberStateFlowScope.vaultViewPasswordHistoryScreenStateProducer(
         ) {
             val ids = items
                 .map { it.id }
-            cipherRemovePasswordHistoryById(
-                itemId,
-                ids,
-            ).launchIn(appScope)
+            cipherRemovePasswordHistoryById.withRead(itemId, ids, revision).launchIn(appScope)
         }
         navigate(intent)
     }
@@ -176,69 +170,50 @@ suspend fun RememberStateFlowScope.vaultViewPasswordHistoryScreenStateProducer(
         navigate(intent)
     }
 
-    val selectionFlow = combine(
-        itemsRawFlow,
-        selectionHandle.idsFlow,
-    ) { items, selectedItemIds ->
-        val selectedItems = items
-            .filter { it.id in selectedItemIds }
-        items to selectedItems
-    }
-        .combine(getCanWrite()) { (allItems, selectedItems), canWrite ->
-            if (selectedItems.isEmpty()) {
-                return@combine null
+    val selectionFlow = selectionHandle.selectionFlow(
+        scope = screenScope,
+        itemsFlow = itemsRawFlow,
+        getId = { it.entry.id },
+    ) { selected ->
+        val selectedItems = selected.map { it.entry }
+        val actions = buildContextItems {
+            section {
+                this += FlatItemAction(
+                    id = "passwordHistory.selection.remove",
+                    leading = icon(Icons.Outlined.Delete),
+                    title = Res.string.remove_from_history.wrap(),
+                    danger = true,
+                    onClick = onClick {
+                        onDeleteByItems(selectedItems, selected.first().revision)
+                    },
+                )
             }
-
-            val actions = buildContextItems {
-                section {
-                    this += FlatItemAction(
-                        id = "passwordHistory.selection.remove",
-                        leading = icon(Icons.Outlined.Delete),
-                        title = Res.string.remove_from_history.wrap(),
-                        danger = true,
-                        onClick = onClick {
-                            onDeleteByItems(selectedItems)
-                        },
-                    )
-                }
-            }
-            Selection(
-                count = selectedItems.size,
-                actions = actions,
-                onSelectAll = if (selectedItems.size < allItems.size) {
-                    val allIds = allItems
-                        .asSequence()
-                        .mapNotNull { it.id }
-                        .toSet()
-                    selectionHandle::setSelection
-                        .partially1(allIds)
-                } else {
-                    null
-                },
-                onClear = selectionHandle::clearSelection,
-                items = {
-                    selectedItems
-                        // The same order as the list.
-                        .sortedByDescending { it.lastUsedDate }
-                        .map {
-                            SelectionItem(
-                                key = it.id,
-                                title = it.password,
-                                text = it.lastUsedDate
-                                    ?.let(dateFormatter::formatDateTime),
-                            )
-                        }
-                        .toPersistentList()
-                },
-                onDeselect = selectionHandle::deselect,
-            )
         }
+        SelectionContent(
+            actions = actions,
+            items = {
+                selectedItems
+                    // The same order as the list.
+                    .sortedByDescending { it.lastUsedDate }
+                    .map {
+                        SelectionItem(
+                            key = it.id,
+                            title = it.password,
+                            text = it.lastUsedDate
+                                ?.let(dateFormatter::formatDateTime),
+                        )
+                    }
+                    .toPersistentList()
+            },
+        )
+    }
+        .combine(getCanWrite()) { selection, _ -> selection }
 
     val itemsFlow = itemsRawFlow
         .map { passwordHistory ->
             passwordHistory
-                .sortedByDescending { it.lastUsedDate }
-                .map { password ->
+                .sortedByDescending { it.entry.lastUsedDate }
+                .map { (password, revision) ->
                     val date = password.lastUsedDate
                         ?.let(dateFormatter::formatDateTime)
                     TempPasswordHistory(
@@ -261,7 +236,7 @@ suspend fun RememberStateFlowScope.vaultViewPasswordHistoryScreenStateProducer(
                                     title = Res.string.remove_from_history.wrap(),
                                     danger = true,
                                     onClick = onClick {
-                                        onDeleteByItems(items)
+                                        onDeleteByItems(items, revision)
                                     },
                                 )
                             }

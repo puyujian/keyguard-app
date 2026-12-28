@@ -35,6 +35,7 @@ import coil3.SingletonImageLoader
 import com.artemchep.jna.disableLinuxProcessDumps
 import com.artemchep.jna.excludeWindowsHeapFromErrorReports
 import com.artemchep.keyguard.feature.p2pwebrtc.WebRtcTransportFactory
+import com.artemchep.keyguard.platform.isPortable
 import com.artemchep.keyguard.provider.keyguard.transport.KeyguardTransportFactory
 import com.artemchep.keyguard.common.AppWorker
 import com.artemchep.keyguard.common.di.ImageLoadingModule
@@ -156,6 +157,7 @@ import com.artemchep.keyguard.feature.navigation.keyboard.ProvideShortcutHints
 import com.artemchep.keyguard.feature.navigation.keyboard.ShortcutHints
 import com.artemchep.keyguard.feature.navigation.keyboard.toKeyPress
 import com.artemchep.keyguard.feature.navigation.state.TranslatorScope
+import com.artemchep.keyguard.feature.navigation.requestExit
 import com.artemchep.keyguard.platform.CurrentPlatform
 import com.artemchep.keyguard.platform.LeContext
 import com.artemchep.keyguard.platform.LocalWindowId
@@ -231,7 +233,7 @@ fun main(args: Array<String>) {
         runNativePackagedSmoke()
         return
     }
-    val launchReason = DesktopLaunchReason.fromArguments(
+    val launchReason = if (isPortable) DesktopLaunchReason.USER else DesktopLaunchReason.fromArguments(
         arguments = args.toList(),
         passkeyActivation = WINDOWS_PASSKEY_PROVIDER_ARGUMENT in args,
         loginActivation = macosLoginActivation(),
@@ -254,10 +256,12 @@ fun main(args: Array<String>) {
         // COM registration must precede vault initialization, including a headless OS activation,
         // and any other use of COM: the first native call sets the process's COM security.
         // A failed start is retried once the passkey service runs.
-        runCatching { WindowsPasskeys.start() }
-        Runtime.getRuntime().addShutdownHook(
-            Thread({ runCatching { WindowsPasskeys.stop() } }, "Keyguard passkey shutdown"),
-        )
+        if (!isPortable) {
+            runCatching { WindowsPasskeys.start() }
+            Runtime.getRuntime().addShutdownHook(
+                Thread({ runCatching { WindowsPasskeys.stop() } }, "Keyguard passkey shutdown"),
+            )
+        }
         runKeyguardApplication(instance, launchReason = launchReason)
     } finally {
         // Compose exits the JVM directly. Do not release ownership while GlobalScope workers
@@ -339,7 +343,7 @@ private fun runKeyguardApplication(desktopInstance: DesktopInstance, launchReaso
     val koinApplication = createDesktopKoinApplication()
     val koin = koinApplication.koin
     val windowsPasskeys = koin.get<WindowsPasskeyService>()
-    windowsPasskeys.start()
+    if (!isPortable) windowsPasskeys.start()
 
     // Construct the image loader singleton to match what
     // we have set in the application's DI.
@@ -416,7 +420,7 @@ private fun runKeyguardApplication(desktopInstance: DesktopInstance, launchReaso
     // Repairs this install's startup entry if it launches a missing executable, and
     // gives Flatpak its one portal re-check. Failures only show in the settings row.
     // The AppCDS training run of a release build must not point a real entry at the build output.
-    if (!isAotTrainingRun) {
+    if (!isAotTrainingRun && !isPortable) {
         GlobalScope.launch(Dispatchers.IO) {
             launchAtLoginService.repairStale()
         }
@@ -470,10 +474,12 @@ private fun runKeyguardApplication(desktopInstance: DesktopInstance, launchReaso
                 trayHost = trayHost,
                 requestForeground = { windowStateManager.requestForeground() },
             )
-            WindowsPasskeyRequestHost(
-                service = windowsPasskeys,
-                processLifecycleProvider = processLifecycleProvider,
-            )
+            if (!isPortable) {
+                WindowsPasskeyRequestHost(
+                    service = windowsPasskeys,
+                    processLifecycleProvider = processLifecycleProvider,
+                )
+            }
             val onWindowOpen = remember(startupWindow) {
                 // lambda
                 {
@@ -589,77 +595,79 @@ private fun runKeyguardApplication(desktopInstance: DesktopInstance, launchReaso
                 }
             }
 
-            // SSH Agent: Start the SSH agent if the binary is available.
-            // The binary is bundled in the app resources during distribution.
-            // This is placed after the single-instance check so that a
-            // second app instance never touches the shared SSH socket.
-            val sshAgentManager = remember { koin.get<SshAgentManager>() }
-            LaunchedEffect(sshAgentManager) {
-                superviseAgent(
-                    enabled = getSshAgent(),
-                    available = sshAgentManager.defaultBinaryPath != null,
-                    status = sshAgentStatusService::set,
-                    onFailure = { failure ->
-                        showAgentFailure(failure, Res.string.protocol_ssh, translatorScope, showMessage)
-                    },
-                    start = { scope ->
-                        sshAgentManager.start(scope = scope)
-                    },
-                    join = { process ->
-                        val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
-                        "SSH agent process exited unexpectedly: $exitCode"
-                    },
-                    stop = { sshAgentManager.stop() },
+            if (!isPortable) {
+                // SSH Agent: Start the SSH agent if the binary is available.
+                // The binary is bundled in the app resources during distribution.
+                // This is placed after the single-instance check so that a
+                // second app instance never touches the shared SSH socket.
+                val sshAgentManager = remember { koin.get<SshAgentManager>() }
+                LaunchedEffect(sshAgentManager) {
+                    superviseAgent(
+                        enabled = getSshAgent(),
+                        available = sshAgentManager.defaultBinaryPath != null,
+                        status = sshAgentStatusService::set,
+                        onFailure = { failure ->
+                            showAgentFailure(failure, Res.string.protocol_ssh, translatorScope, showMessage)
+                        },
+                        start = { scope ->
+                            sshAgentManager.start(scope = scope)
+                        },
+                        join = { process ->
+                            val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
+                            "SSH agent process exited unexpectedly: $exitCode"
+                        },
+                        stop = { sshAgentManager.stop() },
+                    )
+                }
+                val gpgAgentManager = remember { koin.get<GpgAgentManager>() }
+                LaunchedEffect(gpgAgentManager) {
+                    superviseAgent(
+                        enabled = getGpgAgent(),
+                        available = gpgAgentManager.defaultBinaryPath != null,
+                        status = gpgAgentStatusService::set,
+                        onFailure = { failure ->
+                            showAgentFailure(failure, Res.string.protocol_gpg, translatorScope, showMessage)
+                        },
+                        start = { scope ->
+                            val gpgAgentSocketPath = gpgAgentManager.resolveGpgAgentSocketPathOrNull()
+                            val gpgAgentArguments = gpgAgentManager.resolveHelperArguments()
+                            gpgAgentManager.start(
+                                scope = scope,
+                                agentSocketPath = gpgAgentSocketPath,
+                                extraArguments = gpgAgentArguments,
+                            )
+                        },
+                        join = { process ->
+                            val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
+                            "GPG agent process exited unexpectedly: $exitCode"
+                        },
+                        stop = { gpgAgentManager.stop() },
+                    )
+                }
+                CliAgentIntegration()
+                BrowserExtensionIntegration()
+                // One window shows the prompts of every agent, one at a time.
+                AgentApprovalWindow(
+                    processLifecycleProvider = processLifecycleProvider,
+                    center = remember { koin.get<AgentApprovalCenter>() },
+                    environmentRepository = remember { koin.get<EnvironmentRepository>() },
+                    environmentAccess = remember { koin.get<EnvironmentAccess>() },
+                    cli = remember { koin.get<CliService>() },
+                    browser = remember { koin.get<BrowserExtensionService>() },
+                    passkeys = windowsPasskeys,
+                    logRepository = logRepository,
+                )
+                // A window for each login that a browser extension asks to save.
+                BrowserSaveLoginHost(
+                    service = remember { koin.get<BrowserExtensionService>() },
+                    processLifecycleProvider = processLifecycleProvider,
+                )
+                // A vault window for each passkey request of a browser extension.
+                BrowserPasskeyPickerHost(
+                    pickers = remember { koin.get<BrowserPasskeyPickers>() },
+                    processLifecycleProvider = processLifecycleProvider,
                 )
             }
-            val gpgAgentManager = remember { koin.get<GpgAgentManager>() }
-            LaunchedEffect(gpgAgentManager) {
-                superviseAgent(
-                    enabled = getGpgAgent(),
-                    available = gpgAgentManager.defaultBinaryPath != null,
-                    status = gpgAgentStatusService::set,
-                    onFailure = { failure ->
-                        showAgentFailure(failure, Res.string.protocol_gpg, translatorScope, showMessage)
-                    },
-                    start = { scope ->
-                        val gpgAgentSocketPath = gpgAgentManager.resolveGpgAgentSocketPathOrNull()
-                        val gpgAgentArguments = gpgAgentManager.resolveHelperArguments()
-                        gpgAgentManager.start(
-                            scope = scope,
-                            agentSocketPath = gpgAgentSocketPath,
-                            extraArguments = gpgAgentArguments,
-                        )
-                    },
-                    join = { process ->
-                        val exitCode = runInterruptible(Dispatchers.IO) { process.waitFor() }
-                        "GPG agent process exited unexpectedly: $exitCode"
-                    },
-                    stop = { gpgAgentManager.stop() },
-                )
-            }
-            CliAgentIntegration()
-            BrowserExtensionIntegration()
-            // One window shows the prompts of every agent, one at a time.
-            AgentApprovalWindow(
-                processLifecycleProvider = processLifecycleProvider,
-                center = remember { koin.get<AgentApprovalCenter>() },
-                environmentRepository = remember { koin.get<EnvironmentRepository>() },
-                environmentAccess = remember { koin.get<EnvironmentAccess>() },
-                cli = remember { koin.get<CliService>() },
-                browser = remember { koin.get<BrowserExtensionService>() },
-                passkeys = windowsPasskeys,
-                logRepository = logRepository,
-            )
-            // A window for each login that a browser extension asks to save.
-            BrowserSaveLoginHost(
-                service = remember { koin.get<BrowserExtensionService>() },
-                processLifecycleProvider = processLifecycleProvider,
-            )
-            // A vault window for each passkey request of a browser extension.
-            BrowserPasskeyPickerHost(
-                pickers = remember { koin.get<BrowserPasskeyPickers>() },
-                processLifecycleProvider = processLifecycleProvider,
-            )
 
             val quickSearchWindowState = quickSearchWindowManager.stateFlow
                 .collectAsState()
@@ -675,6 +683,7 @@ private fun runKeyguardApplication(desktopInstance: DesktopInstance, launchReaso
             // again with a new watcher, and shows an XEmbed icon while there is no host.
             // Recreating it would change its Id, which the host keeps the user's choices by.
             // A background start without a host shows the main window instead.
+            val navigationHost = remember { NavigationHost() }
             val showTray = getCloseToTrayState.value || launchReason.keepsProcessAlive
             val trayHostState = trayHost.collectAsState()
             if (showTray) {
@@ -682,6 +691,14 @@ private fun runKeyguardApplication(desktopInstance: DesktopInstance, launchReaso
                     getVaultSession = getVaultSession,
                     onWindowOpen = onWindowOpen,
                     onLockVault = onLockVault,
+                    onQuit = {
+                        var exiting = false
+                        navigationHost.requestExit {
+                            exiting = true
+                            exitApplication()
+                        }
+                        if (!exiting) onWindowOpen()
+                    },
                 )
             }
             if (passkeyActivation) {
@@ -700,10 +717,12 @@ private fun runKeyguardApplication(desktopInstance: DesktopInstance, launchReaso
             val closeToTray = getCloseToTrayState.value && trayHostState.value != false
             DesktopStartupWindowHost(startupWindow, closeToTray, ::exitApplication) { visible, onClose ->
                 KeyguardMainWindow(
+                    navigationHost = navigationHost,
                     processLifecycleProvider = processLifecycleProvider,
                     stateManager = windowStateManager,
                     visible = visible,
                     onCloseRequest = onClose,
+                    closeToTray = closeToTray,
                 )
             }
         }
@@ -715,6 +734,7 @@ private fun ApplicationScope.KeyguardSystemTray(
     getVaultSession: GetVaultSession,
     onWindowOpen: () -> Unit,
     onLockVault: () -> Unit,
+    onQuit: () -> Unit,
 ) {
     val showKeyguardLabel = stringResource(Res.string.show_keyguard)
     val lockVaultLabel = stringResource(Res.string.vault_action_lock_vault_title)
@@ -741,9 +761,7 @@ private fun ApplicationScope.KeyguardSystemTray(
             } else {
                 null
             },
-        ) {
-            exitApplication()
-        }
+        ) { onQuit() }
     }
     // Windows shows the colored app icon, the others a monochrome glyph.
     if (CurrentPlatform is Platform.Desktop.Windows) {
@@ -765,17 +783,20 @@ private fun ApplicationScope.KeyguardSystemTray(
 
 @Composable
 private fun ApplicationScope.KeyguardMainWindow(
+    navigationHost: NavigationHost,
     processLifecycleProvider: LePlatformLifecycleProvider,
     stateManager: WindowStateManager,
     visible: Boolean,
     onCloseRequest: () -> Unit,
+    closeToTray: Boolean,
 ) {
-    val navigationHost = remember { NavigationHost() }
     KeyguardMainWindow(
         processLifecycleProvider = processLifecycleProvider,
         stateManager = stateManager,
         visible = visible,
-        onCloseRequest = onCloseRequest,
+        onCloseRequest = {
+            if (closeToTray) onCloseRequest() else navigationHost.requestExit(onCloseRequest)
+        },
     ) {
         window.toFront()
 
@@ -807,7 +828,7 @@ private fun ApplicationScope.KeyguardMainWindow(
         icon = painterResource(Res.drawable.ic_keyguard),
         state = state,
         visible = visible,
-        title = "Keyguard",
+        title = if (isPortable) stringResource(Res.string.portable_window_title) else "Keyguard",
         // Before the content, so a focused text field can not hide the modifier.
         onPreviewKeyEvent = { event ->
             shortcutHints.onKeyEvent(event)
@@ -985,8 +1006,8 @@ internal fun ApplicationScope.KeyguardWindowScaffold(
             LocalSurfaceColor provides containerColor,
         ) {
             Navigation(
-                exitApplication = ::exitApplication,
-                popRoot = onRootPop,
+                exitApplication = { navigationHost.requestExit(::exitApplication) },
+                popRoot = { navigationHost.requestExit(onRootPop) },
                 host = navigationHost,
             ) {
                 content()

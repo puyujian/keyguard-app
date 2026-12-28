@@ -58,13 +58,13 @@ import com.artemchep.keyguard.common.model.fold
 import com.artemchep.keyguard.feature.filepicker.FilePickerEffect
 import com.artemchep.keyguard.feature.filepicker.humanReadableByteCountSI
 import com.artemchep.keyguard.feature.home.vault.component.FlatSurfaceExpressive
-import com.artemchep.keyguard.feature.home.vault.component.Section
+import com.artemchep.keyguard.feature.home.vault.component.SectionDivider
 import com.artemchep.keyguard.feature.localization.textResource
 import com.artemchep.keyguard.feature.navigation.LocalNavigationController
 import com.artemchep.keyguard.feature.navigation.NavigationIcon
 import com.artemchep.keyguard.feature.navigation.RouteResultTransmitter
-import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.res.*
+import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.ui.CollectedEffect
 import com.artemchep.keyguard.ui.DefaultFab
 import com.artemchep.keyguard.ui.FabState
@@ -110,6 +110,7 @@ fun KeePassLoginScreen(
     state: KeePassLoginState,
 ) {
     val controller by rememberUpdatedState(LocalNavigationController.current)
+    com.artemchep.keyguard.feature.editor.ui.EditorDialog(state.editor)
     CollectedEffect(state.sideEffects.onSuccessFlow) {
         // Notify that we have successfully logged in, and that
         // the caller can now decide what to do.
@@ -171,13 +172,13 @@ fun LoginContentSkeleton() {
         SkeletonTextField(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Dimens.textHorizontalPadding),
+                .padding(horizontal = Dimens.fieldHorizontalPadding),
         )
         Spacer(Modifier.height(8.dp))
         SkeletonTextField(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Dimens.textHorizontalPadding),
+                .padding(horizontal = Dimens.fieldHorizontalPadding),
         )
     }
 }
@@ -370,7 +371,7 @@ fun LoginContent(
             return@ScaffoldColumn
         }
 
-        Section()
+        SectionDivider()
 
         Spacer(
             modifier = Modifier

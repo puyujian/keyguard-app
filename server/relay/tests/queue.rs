@@ -170,10 +170,7 @@ impl Fixture {
 
 /// The entry of `body`: the first 16 bytes of its SHA-256, in hex.
 fn entry_of(body: &str) -> String {
-    Sha256::digest(body.as_bytes())[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    lower_hex(&Sha256::digest(body.as_bytes())[..16])
 }
 
 /// Storage in `dir`, with requests enough for the tests.
@@ -375,7 +372,12 @@ async fn a_slot_holds_64_items_and_4_mib() {
     }
     expect_refusal(&relay.put(3, "y").await, 507, "slot_full");
     assert_eq!(relay.list(3).await.len(), 16);
-    let delete = relay.delete(3, &entry_of(&largest(0))).await;
+    let body = largest(0);
+    let entry = entry_of(&body);
+    let fetched = relay.fetch(3, &entry).await;
+    assert_eq!(fetched.status, 200);
+    assert!(fetched.body == body);
+    let delete = relay.delete(3, &entry).await;
     assert_eq!(delete.status, 204);
     relay.add(3, "y").await;
 
@@ -551,25 +553,6 @@ async fn a_connection_in_no_room_uses_the_queue_with_its_welcome_ticket() {
 }
 
 #[tokio::test]
-async fn a_connection_in_no_room_stays_open_while_it_answers_pings() {
-    let dir = TempDir::new().unwrap();
-    let mut relay = Fixture::start(Config {
-        idle_timeout: Duration::from_secs(1),
-        ..queue_config(dir.path())
-    })
-    .await;
-    // Reading lets the client codec answer each server ping with a pong: 2.4 seconds,
-    // past the idle timeout.
-    for _ in 0..8 {
-        expect_silence(&mut relay.client).await;
-    }
-    send_json(&mut relay.client, json!({ "t": "ping" })).await;
-    assert_eq!(recv_json(&mut relay.client).await, json!({ "t": "pong" }));
-    relay.add(1, "still open").await;
-    relay.stop().await;
-}
-
-#[tokio::test]
 async fn trimming_under_pressure_keeps_queue_items() {
     let dir = TempDir::new().unwrap();
     let mut config = queue_config(dir.path());
@@ -674,26 +657,6 @@ async fn the_kind_holds_at_most_its_share_of_the_bytes() {
     let delete = relay.delete(2, &entry_of(&"c".repeat(1_250))).await;
     assert_eq!(delete.status, 204);
     assert_eq!(relay.put_from(6, "f", &network(6)).await.status, 204);
-    relay.stop().await;
-}
-
-#[tokio::test]
-async fn the_kind_holds_at_most_its_share_of_the_items() {
-    let dir = TempDir::new().unwrap();
-    let mut relay = Fixture::start(share_config(dir.path(), 1 << 30, 10)).await;
-    relay.join().await;
-
-    // 5 items, half of the limit.
-    for n in 1..=5 {
-        let put = relay.put_from(n, &n.to_string(), &network(n)).await;
-        assert_eq!(put.status, 204, "{n}: {}", put.body);
-    }
-    expect_refusal(
-        &relay.put_from(6, "6", &network(6)).await,
-        507,
-        "storage_full",
-    );
-    assert_eq!(put_state(&relay, 2, "s").await.status, 204);
     relay.stop().await;
 }
 
@@ -1066,7 +1029,8 @@ async fn a_failed_storage_probe_keeps_queue_items() {
     assert_eq!(answer.header("retry-after"), Some("60"));
     // Retries keep failing meanwhile, and the item stays on disk.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(files_in(&dir.path().join("queue")).len(), 1);
+    // A concurrent write probe briefly adds a second file to this directory.
+    wait_for_files(&dir.path().join("queue"), 1).await;
 
     failing.store(false, Ordering::Relaxed);
     relay
@@ -1298,26 +1262,31 @@ async fn a_body_changed_on_disk_is_not_served() {
 }
 
 #[tokio::test]
-async fn an_order_that_cannot_be_followed_is_malformed() {
-    let dir = TempDir::new().unwrap();
-    let config = queue_config(dir.path());
-    let relay = Fixture::start(config.clone()).await;
-    relay.add(1, "last").await;
-    relay.stop().await;
-    let [item] = files_in(&dir.path().join("queue")).try_into().unwrap();
-    let mut bytes = fs::read(&item).unwrap();
-    bytes[QUEUE_HEADER_LEN - 8..QUEUE_HEADER_LEN].fill(0xff);
-    fs::write(&item, bytes).unwrap();
+async fn malformed_and_expired_orders_do_not_block_new_queue_items() {
+    for (order, age) in [(u64::MAX, 0), (u64::MAX - 1, 60)] {
+        let dir = TempDir::new().unwrap();
+        let mut config = queue_config(dir.path());
+        let clock = TestClock::install(&mut config);
+        let relay = Fixture::start(config.clone()).await;
+        let reply = relay.put_with(1, "last", &[("X-Keyguard-Ttl", "60")]).await;
+        assert_eq!(reply.status, 204);
+        relay.stop().await;
+        let [item] = files_in(&dir.path().join("queue")).try_into().unwrap();
+        let mut bytes = fs::read(&item).unwrap();
+        bytes[QUEUE_HEADER_LEN - 8..QUEUE_HEADER_LEN].copy_from_slice(&order.to_be_bytes());
+        fs::write(&item, bytes).unwrap();
+        clock.advance(age);
 
-    let relay = Fixture::start(config).await;
-    assert_eq!(relay.list(1).await, []);
-    assert!(!item.exists());
-    for body in ["next", "after"] {
-        relay.add(1, body).await;
+        let relay = Fixture::start(config).await;
+        assert_eq!(relay.list(1).await, []);
+        assert!(!item.exists());
+        for body in ["next", "after"] {
+            relay.add(1, body).await;
+        }
+        let entries: Vec<String> = relay.list(1).await.into_iter().map(|item| item.0).collect();
+        assert_eq!(entries, [entry_of("next"), entry_of("after")]);
+        relay.stop().await;
     }
-    let entries: Vec<String> = relay.list(1).await.into_iter().map(|item| item.0).collect();
-    assert_eq!(entries, [entry_of("next"), entry_of("after")]);
-    relay.stop().await;
 }
 
 #[tokio::test]

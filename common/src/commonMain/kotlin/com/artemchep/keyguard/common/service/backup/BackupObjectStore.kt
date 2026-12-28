@@ -188,6 +188,18 @@ sealed class BackupObjectStoreException(
         cause = cause,
     )
 
+    class InvalidListing(
+        operation: BackupObjectStoreOperation = BackupObjectStoreOperation.List,
+        key: BackupObjectKey? = null,
+        cause: Throwable? = null,
+    ) : BackupObjectStoreException(
+        operation = operation,
+        key = key,
+        retryable = false,
+        message = "Backup object store returned an invalid listing.",
+        cause = cause,
+    )
+
     class PermissionDenied(
         operation: BackupObjectStoreOperation,
         key: BackupObjectKey? = null,
@@ -340,6 +352,12 @@ interface BackupObjectStore {
      */
     val capabilities: BackupObjectStoreCapabilities
 
+    /** For new repository setup. Include foreign entries that [list] may filter out. */
+    suspend fun isEmptyDestination(): Boolean {
+        val page = list(BackupObjectKeyPrefix(""))
+        return page.items.isEmpty() && page.nextCursor == null
+    }
+
     /**
      * Returns metadata for the object at [key], or `null` when the key is absent
      * or resolves to a non-object entry such as a directory.
@@ -400,7 +418,8 @@ interface BackupObjectStore {
      *
      * Results should be returned in stable key-ascending order. When the result
      * is paginated, callers pass [BackupObjectListPage.nextCursor] back as
-     * [cursor] until a page returns `nextCursor = null`.
+     * [cursor] until a page returns `nextCursor = null`. Each non-null cursor
+     * must be unique within the listing.
      *
      * Expected store failures should be reported as [BackupObjectStoreException].
      */
@@ -569,11 +588,9 @@ interface BackupObjectStoreFactory {
     }
 }
 
-private const val BACKUP_OBJECT_STORE_TEST_PREFIX_VALUE = "health-check/"
+internal const val BACKUP_OBJECT_STORE_TEST_DIRECTORY = "health-check"
 
-private val BACKUP_OBJECT_STORE_TEST_PREFIX = BackupObjectKeyPrefix(
-    BACKUP_OBJECT_STORE_TEST_PREFIX_VALUE,
-)
+private val BACKUP_OBJECT_STORE_TEST_PREFIX = BackupObjectKeyPrefix("$BACKUP_OBJECT_STORE_TEST_DIRECTORY/")
 
 private val BACKUP_OBJECT_STORE_TEST_PAYLOAD =
     "keyguard-object-store-test\n".encodeToByteArray()
@@ -581,8 +598,11 @@ private val BACKUP_OBJECT_STORE_TEST_PAYLOAD =
 internal fun createBackupObjectStoreTestKey(): BackupObjectKey {
     val timestamp = Clock.System.now().toEpochMilliseconds()
     val nonce = Random.nextLong().toString().replace("-", "n")
-    return BackupObjectKey("$BACKUP_OBJECT_STORE_TEST_PREFIX_VALUE$timestamp-$nonce.probe")
+    return BackupObjectKey("${BACKUP_OBJECT_STORE_TEST_PREFIX.value}$timestamp-$nonce.probe")
 }
+
+internal val BackupObjectKey.isTestProbe: Boolean
+    get() = value.startsWith(BACKUP_OBJECT_STORE_TEST_PREFIX.value) && value.endsWith(".probe")
 
 private fun verifyBackupObjectStoreSize(
     key: BackupObjectKey,
@@ -598,20 +618,31 @@ private fun verifyBackupObjectStoreSize(
     }
 }
 
+/** Follow every page, failing on a cycle instead of returning a partial listing. */
+internal suspend inline fun BackupObjectStore.forEachPage(
+    prefix: BackupObjectKeyPrefix,
+    action: (BackupObjectListPage) -> Unit,
+) {
+    val seen = hashSetOf<BackupListCursor>()
+    var cursor: BackupListCursor? = null
+    do {
+        val page = list(prefix = prefix, cursor = cursor)
+        cursor = page.nextCursor
+        if (cursor != null && !seen.add(cursor)) {
+            throw BackupObjectStoreException.InvalidListing()
+        }
+        action(page)
+    } while (cursor != null)
+}
+
 private suspend fun BackupObjectStore.containsBackupObjectStoreTestProbe(
     key: BackupObjectKey,
 ): Boolean {
-    var cursor: BackupListCursor? = null
-    do {
-        val page = list(
-            prefix = BACKUP_OBJECT_STORE_TEST_PREFIX,
-            cursor = cursor,
-        )
+    forEachPage(BACKUP_OBJECT_STORE_TEST_PREFIX) { page ->
         if (page.items.any { it.key == key }) {
             return true
         }
-        cursor = page.nextCursor
-    } while (cursor != null)
+    }
     return false
 }
 

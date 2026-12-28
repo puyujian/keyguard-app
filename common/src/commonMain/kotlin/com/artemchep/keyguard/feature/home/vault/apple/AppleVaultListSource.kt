@@ -10,6 +10,7 @@ import com.artemchep.keyguard.common.model.DFilter
 import com.artemchep.keyguard.common.model.DOrganization
 import com.artemchep.keyguard.common.model.DSecret
 import com.artemchep.keyguard.common.model.TotpToken
+import com.artemchep.keyguard.common.model.filterCiphers
 import com.artemchep.keyguard.common.service.deeplink.DeeplinkService
 import com.artemchep.keyguard.common.service.filter.AddCipherFilter
 import com.artemchep.keyguard.common.service.filter.GetCipherFilters
@@ -89,8 +90,6 @@ import com.artemchep.keyguard.ui.ContextItem
 import com.artemchep.keyguard.ui.FlatItemAction
 import com.artemchep.keyguard.ui.selection.removeMissingSelection
 import com.artemchep.keyguard.ui.selection.selectionHandle
-import kotlinx.atomicfu.locks.SynchronizedObject
-import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -174,16 +173,7 @@ internal data class AppleVaultUniverse(
     val emission: Long,
 )
 
-// One universe store per vault session scope (identity, like the container it replaced).
-private val appleVaultListStoreLock = SynchronizedObject()
-private val appleVaultListStores =
-    HashMap<Scope, VaultUniverseStore<UniverseHandle<AppleVaultUniverse>>>()
-
-private fun appleVaultListStoreFor(
-    sessionKoin: Scope,
-): VaultUniverseStore<UniverseHandle<AppleVaultUniverse>> = synchronized(appleVaultListStoreLock) {
-    appleVaultListStores.getOrPut(sessionKoin) { VaultUniverseStore() }
-}
+internal typealias AppleVaultListStore = VaultUniverseStore<UniverseHandle<AppleVaultUniverse>>
 
 suspend fun RememberStateFlowScope.createAppleVaultListSource(
     sessionKoin: Scope,
@@ -192,6 +182,7 @@ suspend fun RememberStateFlowScope.createAppleVaultListSource(
 ): AppleVaultListSource {
     val log: (String) -> Unit = { message -> println(message) }
 
+    val store: AppleVaultListStore = sessionKoin.get()
     val deeplinkService: DeeplinkService = sessionKoin.get()
     val clearVaultSession: ClearVaultSession = sessionKoin.get()
     val equivalentDomainsBuilderFactory: com.artemchep.keyguard.common.model.EquivalentDomainsBuilderFactory =
@@ -374,7 +365,6 @@ suspend fun RememberStateFlowScope.createAppleVaultListSource(
     // Shared universe: source set and row cache.
 
     val universeKey = appleUniverseKey(args, mode)
-    val store = appleVaultListStoreFor(sessionKoin)
     val handle = store.acquire(universeKey) {
         createAppleVaultUniverseHandle(
             key = universeKey,
@@ -392,7 +382,7 @@ suspend fun RememberStateFlowScope.createAppleVaultListSource(
             cipherSink = cipherSink,
         )
     }
-    // Release the universe when this session ends.
+    // Each list releases its own reference when its screen closes.
     this.coroutineContext.job.invokeOnCompletion {
         store.release(universeKey)
     }
@@ -1367,13 +1357,7 @@ private fun createAppleVaultUniverseHandle(
             bridge.commit()
 
             // Apply the base filter to each item.
-            val rows = if (args.filter != null) {
-                val ciphers = result.rows.map { it.item.source }
-                val predicate = args.filter.prepare(filterContext, ciphers)
-                result.rows.filter { predicate(it.item.source) }
-            } else {
-                result.rows
-            }
+            val rows = args.filter.filterCiphers(filterContext, result.rows) { it.item.source }
             AppleVaultUniverse(
                 rows = rows,
                 rowsBySecretId = rows.associateBy { it.item.source.id },

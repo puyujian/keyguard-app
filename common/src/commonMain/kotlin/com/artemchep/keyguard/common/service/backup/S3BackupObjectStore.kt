@@ -13,6 +13,7 @@ import com.artemchep.keyguard.util.s3.S3ByteRange
 import com.artemchep.keyguard.util.s3.S3Client
 import com.artemchep.keyguard.util.s3.S3Exception
 import com.artemchep.keyguard.util.s3.S3Object
+import com.artemchep.keyguard.util.s3.S3Operation
 import com.artemchep.keyguard.util.s3.S3WritePrecondition
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -85,6 +86,15 @@ class S3BackupObjectStore internal constructor(
                 snapshot.copyTo(sink)
             }.toBackupObjectInfo(key)
         }
+    }
+
+    override suspend fun isEmptyDestination(): Boolean = translate(
+        operation = BackupObjectStoreOperation.List,
+        key = null,
+    ) {
+        // A zero-byte marker for the selected prefix itself is not a child object.
+        val page = client.listObjects(prefix = prefix, maxKeys = 2)
+        page.nextContinuationToken == null && page.objects.all { it.key == prefix && it.size == 0L }
     }
 
     override suspend fun list(
@@ -175,14 +185,6 @@ class S3BackupObjectStore internal constructor(
         throw e.toBackupObjectStoreException(operation, key, range)
     }
 
-    private fun S3Object.toBackupObjectInfo(
-        key: BackupObjectKey,
-    ): BackupObjectInfo = BackupObjectInfo(
-        key = key,
-        size = size,
-        updatedAt = lastModified,
-    )
-
     private fun Source.translateReadSource(
         operation: BackupObjectStoreOperation,
         key: BackupObjectKey,
@@ -202,6 +204,18 @@ class S3BackupObjectStore internal constructor(
         private val CONDITIONAL_WRITES_TEST_PAYLOAD = "keyguard-object-store-test\n".encodeToByteArray()
     }
 }
+
+private fun S3Object.toBackupObjectInfo(
+    key: BackupObjectKey,
+): BackupObjectInfo = BackupObjectInfo(
+    key = key,
+    size = size,
+    updatedAt = lastModified,
+)
+
+// A malformed listing has no HTTP rejection status, unlike a denied request.
+private fun S3Exception.isInvalidListing(): Boolean =
+    this is S3Exception.Protocol && operation == S3Operation.List && statusCode == null
 
 // An error that does not fit the request, such as a 416 to a request
 // without a range, falls through to the generic mapping.
@@ -243,6 +257,8 @@ private fun S3Exception.toBackupObjectStoreException(
         key = key,
         cause = this,
     )
+
+    isInvalidListing() -> BackupObjectStoreException.InvalidListing(operation, key, cause = this)
 
     else -> BackupObjectStoreException.PermissionDenied(
         operation = operation,

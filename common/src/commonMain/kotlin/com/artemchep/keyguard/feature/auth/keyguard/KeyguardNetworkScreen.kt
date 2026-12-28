@@ -16,7 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.artemchep.keyguard.common.model.ShapeState
-import com.artemchep.keyguard.feature.home.vault.component.FlatItemSimpleExpressive
+import com.artemchep.keyguard.feature.home.vault.component.SwitchItem
 import com.artemchep.keyguard.feature.permissions.LocalNetworkPermissionNote
 import com.artemchep.keyguard.feature.permissions.rememberLocalNetworkPermission
 import com.artemchep.keyguard.provider.keyguard.transport.KeyguardRelayDefaults
@@ -32,7 +32,6 @@ import com.artemchep.keyguard.res.app_link_connection_relay_url_label
 import com.artemchep.keyguard.ui.ConcealedFlatTextField
 import com.artemchep.keyguard.ui.ExpandedIfNotEmpty
 import com.artemchep.keyguard.ui.MediumEmphasisAlpha
-import com.artemchep.keyguard.ui.SwitchExpressive
 import com.artemchep.keyguard.ui.UrlFlatTextField
 import com.artemchep.keyguard.ui.icons.IconBox
 import com.artemchep.keyguard.ui.theme.Dimens
@@ -73,7 +72,7 @@ internal fun KeyguardNetworkFields(
 }
 
 @Composable
-private fun KeyguardNetworkServerFields(
+internal fun KeyguardNetworkServerFields(
     advanced: KeyguardNetworkState,
 ) {
     UrlFlatTextField(
@@ -97,7 +96,10 @@ private fun KeyguardNetworkServerFields(
         modifier = Modifier
             .padding(horizontal = Dimens.fieldHorizontalPadding),
         label = stringResource(Res.string.app_link_connection_ice_url_label),
-        placeholder = KeyguardRelayDefaults.ICE_URL,
+        placeholder = KeyguardRelayDefaults.endpoint(
+            relayUrl = advanced.relayUrl.text.takeIf { advanced.relayUrl.error == null },
+            iceUrl = null,
+        ).iceServersUrl,
         value = advanced.iceUrl,
         shapeState = ShapeState.CENTER,
         keyboardOptions = KeyboardOptions(
@@ -159,7 +161,7 @@ private fun KeyguardNetworkSwitch(
     checked: Boolean,
     onChange: ((Boolean) -> Unit)?,
 ) {
-    FlatItemSimpleExpressive(
+    SwitchItem(
         title = {
             Text(
                 text = title,
@@ -170,17 +172,7 @@ private fun KeyguardNetworkSwitch(
                 text = text,
             )
         },
-        trailing = {
-            SwitchExpressive(
-                checked = checked,
-                onCheckedChange = null,
-            )
-        },
-        onClick = onChange?.let { f ->
-            // lambda
-            {
-                f(!checked)
-            }
-        },
+        checked = checked,
+        onCheckedChange = onChange,
     )
 }

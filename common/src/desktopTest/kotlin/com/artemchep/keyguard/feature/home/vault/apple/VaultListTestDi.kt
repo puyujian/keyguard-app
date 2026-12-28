@@ -1,5 +1,6 @@
 package com.artemchep.keyguard.feature.home.vault.apple
 
+import com.artemchep.keyguard.common.usecase.ConfirmAccessByPasswordUseCase
 import arrow.core.Either
 import arrow.core.right
 import com.artemchep.keyguard.common.io.IO
@@ -184,8 +185,9 @@ private fun vaultListTestModule(
     recordingWriteUseCases(recorders)
     servicesAndRouteFactories(clipboardService)
 
-    // Declares the vault scope so the harness can open one; its fakes are root definitions.
-    scope<VaultSessionScope> { }
+    scope<VaultSessionScope> {
+        scoped { AppleVaultListStore() }
+    }
 
     overrides()
 }
@@ -507,6 +509,13 @@ private fun noOpCipherToolbox(): CipherToolbox = object : CipherToolbox {
     }
     override val removeCipherById = object : RemoveCipherById {
         override fun invoke(p1: Set<String>): IO<Unit> = {}
+
+        override fun nativeOf(cipherIds: Set<String>): IO<Set<String>> = { emptySet() }
+
+        override fun purge(reads: Map<String, Long>, password: String): IO<Unit> = {}
+    }
+    override val confirmAccessByPassword = object : ConfirmAccessByPasswordUseCase {
+        override fun invoke(p1: String): IO<Boolean> = { false }
     }
     override val cipherMerge = object : CipherMerge {
         override fun invoke(p1: List<DSecret>): DSecret = p1.first()

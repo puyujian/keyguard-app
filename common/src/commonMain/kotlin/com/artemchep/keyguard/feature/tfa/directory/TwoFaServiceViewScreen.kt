@@ -30,15 +30,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.artemchep.keyguard.common.model.Loadable
 import com.artemchep.keyguard.common.model.getOrNull
+import com.artemchep.keyguard.common.service.twofa.TwoFaServiceInfo
 import com.artemchep.keyguard.feature.dialog.Dialog
+import com.artemchep.keyguard.feature.home.vault.component.FlatItemSimpleExpressive
+import com.artemchep.keyguard.feature.home.vault.component.ItemGroup
 import com.artemchep.keyguard.feature.navigation.LocalNavigationController
 import com.artemchep.keyguard.feature.navigation.NavigationIcon
 import com.artemchep.keyguard.feature.navigation.NavigationIntent
+import com.artemchep.keyguard.feature.servicedirectory.ServiceDirectoryViewState
 import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.res.*
 import com.artemchep.keyguard.ui.DisabledEmphasisAlpha
-import com.artemchep.keyguard.ui.FlatItem
 import com.artemchep.keyguard.ui.MediumEmphasisAlpha
+import com.artemchep.keyguard.ui.ProvideScaffoldLocalValues
 import com.artemchep.keyguard.ui.ScaffoldColumn
 import com.artemchep.keyguard.ui.icons.ChevronIcon
 import com.artemchep.keyguard.ui.icons.KeyguardTwoFa
@@ -68,7 +72,7 @@ fun TwoFaServiceViewDialogScreen(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TwoFaServiceViewDialogScreen(
-    loadableState: Loadable<TwoFaServiceViewState>,
+    loadableState: Loadable<ServiceDirectoryViewState<TwoFaServiceInfo>>,
 ) {
     Dialog(
         icon = icon(Icons.Outlined.KeyguardTwoFa),
@@ -82,11 +86,8 @@ fun TwoFaServiceViewDialogScreen(
                 }
 
                 is Loadable.Ok -> {
-                    val title = loadableState.value.content.getOrNull()
-                        ?.model?.name
-                        .orEmpty()
                     Text(
-                        text = title,
+                        text = loadableState.value.model.name,
                     )
                 }
             }
@@ -105,10 +106,13 @@ fun TwoFaServiceViewDialogScreen(
             )
         },
         content = {
-            Column {
-                Content(
-                    loadableState = loadableState,
-                )
+            // The rows of a dialog are not cards.
+            ProvideScaffoldLocalValues(expressive = false) {
+                Column {
+                    Content(
+                        loadableState = loadableState,
+                    )
+                }
             }
         },
         contentScrollable = true,
@@ -140,7 +144,7 @@ fun TwoFaServiceViewFullScreen(
 
 @Composable
 fun TwoFaServiceViewFullScreen(
-    loadableState: Loadable<TwoFaServiceViewState>,
+    loadableState: Loadable<ServiceDirectoryViewState<TwoFaServiceInfo>>,
 ) {
     val scrollBehavior = ToolbarBehavior.behavior()
     ScaffoldColumn(
@@ -159,11 +163,8 @@ fun TwoFaServiceViewFullScreen(
                         }
 
                         is Loadable.Ok -> {
-                            val title = loadableState.value.content.getOrNull()
-                                ?.model?.name
-                                .orEmpty()
                             Text(
-                                text = title,
+                                text = loadableState.value.model.name,
                             )
                         }
                     }
@@ -178,7 +179,7 @@ fun TwoFaServiceViewFullScreen(
         HeaderChips(
             modifier = Modifier
                 .padding(
-                    horizontal = Dimens.horizontalPadding,
+                    horizontal = Dimens.textHorizontalPadding,
                 ),
             loadableState = loadableState,
         )
@@ -194,14 +195,14 @@ fun TwoFaServiceViewFullScreen(
 
 @Composable
 fun ColumnScope.Content(
-    loadableState: Loadable<TwoFaServiceViewState>,
+    loadableState: Loadable<ServiceDirectoryViewState<TwoFaServiceInfo>>,
 ) {
-    val state = loadableState.getOrNull()?.content?.getOrNull()
-    val notes = state?.model?.notes
+    val model = loadableState.getOrNull()?.model
+    val notes = model?.notes
     if (notes != null) {
         MarkdownText(
             modifier = Modifier
-                .padding(horizontal = Dimens.horizontalPadding),
+                .padding(horizontal = Dimens.textHorizontalPadding),
             markdown = notes,
         )
         Spacer(
@@ -210,20 +211,25 @@ fun ColumnScope.Content(
         )
     }
 
-    val websiteUrl = state?.model?.url
-    if (websiteUrl != null) {
-        FlatLaunchBrowserItem(
-            title = stringResource(Res.string.uri_action_launch_website_title),
-            url = websiteUrl,
-        )
-    }
-
-    val documentationUrl = state?.model?.documentation
-    if (documentationUrl != null) {
-        FlatLaunchBrowserItem(
-            title = stringResource(Res.string.uri_action_launch_docs_title),
-            url = documentationUrl,
-        )
+    val websiteUrl = model?.url
+    val documentationUrl = model?.documentation
+    ItemGroup {
+        if (websiteUrl != null) {
+            item("website") {
+                FlatLaunchBrowserItem(
+                    title = stringResource(Res.string.uri_action_launch_website_title),
+                    url = websiteUrl,
+                )
+            }
+        }
+        if (documentationUrl != null) {
+            item("docs") {
+                FlatLaunchBrowserItem(
+                    title = stringResource(Res.string.uri_action_launch_docs_title),
+                    url = documentationUrl,
+                )
+            }
+        }
     }
 
     Spacer(
@@ -233,7 +239,7 @@ fun ColumnScope.Content(
 
     PoweredBy2factorauth(
         modifier = Modifier
-            .padding(horizontal = Dimens.horizontalPadding)
+            .padding(horizontal = Dimens.textHorizontalPadding)
             .fillMaxWidth(),
     )
 }
@@ -243,7 +249,7 @@ fun ColumnScope.Content(
 private fun HeaderChips(
     modifier: Modifier = Modifier,
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
-    loadableState: Loadable<TwoFaServiceViewState>,
+    loadableState: Loadable<ServiceDirectoryViewState<TwoFaServiceInfo>>,
 ) {
     HeaderChipContainer(
         modifier = modifier,
@@ -273,9 +279,8 @@ private fun HeaderChips(
             }
 
             is Loadable.Ok -> {
-                val types = loadableState.value.content.getOrNull()
-                    ?.model?.tfa
-                types?.forEach { type ->
+                val types = loadableState.value.model.tfa
+                types.forEach { type ->
                     Text(
                         modifier = chipModifier,
                         text = type,
@@ -312,7 +317,7 @@ fun FlatLaunchBrowserItem(
 ) {
     val updatedUrl by rememberUpdatedState(url)
     val updatedNavigationController by rememberUpdatedState(LocalNavigationController.current)
-    FlatItem(
+    FlatItemSimpleExpressive(
         modifier = modifier,
         leading = icon<RowScope>(Icons.AutoMirrored.Outlined.OpenInNew),
         title = {

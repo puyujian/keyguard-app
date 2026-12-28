@@ -17,6 +17,7 @@ import com.artemchep.keyguard.common.model.AccountTask
 import com.artemchep.keyguard.common.model.DSend
 import com.artemchep.keyguard.common.model.GlobalShortcutKey
 import com.artemchep.keyguard.common.model.LockReason
+import com.artemchep.keyguard.common.model.filterSends
 import com.artemchep.keyguard.ui.icons.iconImageVector
 import com.artemchep.keyguard.common.model.titleH
 import com.artemchep.keyguard.common.service.clipboard.ClipboardService
@@ -36,18 +37,17 @@ import com.artemchep.keyguard.common.util.flow.EventFlow
 import com.artemchep.keyguard.common.util.flow.persistingStateIn
 import com.artemchep.keyguard.feature.attachments.SelectableItemState
 import com.artemchep.keyguard.feature.attachments.SelectableItemStateRaw
+import com.artemchep.keyguard.feature.auth.addAccountAction
 import com.artemchep.keyguard.feature.auth.bitwarden.BitwardenLoginRouteFactory
 import com.artemchep.keyguard.feature.auth.common.TextCell
 import com.artemchep.keyguard.feature.auth.common.TextFieldModel
 import com.artemchep.keyguard.feature.auth.common.textFieldHandle
-import com.artemchep.keyguard.feature.auth.keepass.KeePassLoginRoute
 import com.artemchep.keyguard.feature.confirmation.ConfirmationRouteFactory
 import com.artemchep.keyguard.feature.decorator.ItemDecorator
 import com.artemchep.keyguard.feature.decorator.ItemDecoratorNone
 import com.artemchep.keyguard.feature.decorator.forEachWithDecorUniqueSectionsOnly
 import com.artemchep.keyguard.feature.filepicker.FilePickerResult
 import com.artemchep.keyguard.feature.generator.history.mapLatestScoped
-import com.artemchep.keyguard.feature.home.settings.accounts.model.AccountType
 import com.artemchep.keyguard.feature.home.vault.search.IndexedText
 import com.artemchep.keyguard.feature.home.vault.search.find
 import com.artemchep.keyguard.feature.home.vault.search.findAlike
@@ -56,7 +56,6 @@ import com.artemchep.keyguard.feature.localization.wrap
 import com.artemchep.keyguard.feature.navigation.NavigationIntent
 import com.artemchep.keyguard.feature.navigation.keyboard.KeyShortcut
 import com.artemchep.keyguard.feature.navigation.keyboard.interceptKeyEvents
-import com.artemchep.keyguard.feature.navigation.registerRouteResultReceiver
 import com.artemchep.keyguard.feature.navigation.state.PersistedStorage
 import com.artemchep.keyguard.feature.navigation.state.RememberStateFlowScope
 import com.artemchep.keyguard.feature.navigation.state.produceScreenState
@@ -555,16 +554,7 @@ suspend fun RememberStateFlowScope.sendListScreenStateProducer(
                         indexedOther = indexed,
                     )
                 }
-                .run {
-                    if (args.filter != null) {
-                        val ciphers = map { it.model.source }
-                        val predicate = args.filter.prepare(ciphers)
-                        this
-                            .filter { predicate(it.model.source) }
-                    } else {
-                        this
-                    }
-                }
+                .run { args.filter.filterSends(this) { it.model.source } }
             items
         }
         .flowOn(Dispatchers.Default)
@@ -790,17 +780,7 @@ suspend fun RememberStateFlowScope.sendListScreenStateProducer(
                 ?: SendListState.Content.Skeleton
         } else {
             SendListState.Content.AddAccount(
-                onAddAccount = { type ->
-                    val routeMain = when (type) {
-                        AccountType.BITWARDEN -> bitwardenLoginRouteFactory.create()
-                        AccountType.KEEPASS -> KeePassLoginRoute
-                    }
-                    val route = registerRouteResultReceiver(routeMain) {
-                        // Close the login screen.
-                        navigate(NavigationIntent.Pop)
-                    }
-                    navigate(NavigationIntent.NavigateToRoute(route))
-                },
+                onAddAccount = addAccountAction(bitwardenLoginRouteFactory, ::navigate),
             )
         }
         val queryField = if (content !is SendListState.Content.AddAccount) {
@@ -954,31 +934,9 @@ private fun createFilteredSendsFlow(
     .combine(
         flow = filterFlow,
     ) { state, filterConfig ->
-        // Fast path: if the there are no filters, then
-        // just return original list of items.
-        if (filterConfig.state.isEmpty()) {
-            return@combine state.copy(
-                filterConfig = filterConfig,
-            )
-        }
-
-        val filteredAllItems = state
-            .list
-            .run {
-                val ciphers = map { it.model.source }
-                val predicate = filterConfig.filter.prepare(ciphers)
-                filter { predicate(it.model.source) }
-            }
-        val filteredPreferredItems = state
-            .preferredList
-            .run {
-                val ciphers = map { it.model.source }
-                val predicate = filterConfig.filter.prepare(ciphers)
-                filter { predicate(it.model.source) }
-            }
         state.copy(
-            list = filteredAllItems,
-            preferredList = filteredPreferredItems,
+            list = filterConfig.activeFilter.filterSends(state.list) { it.model.source },
+            preferredList = filterConfig.activeFilter.filterSends(state.preferredList) { it.model.source },
             filterConfig = filterConfig,
         )
     }

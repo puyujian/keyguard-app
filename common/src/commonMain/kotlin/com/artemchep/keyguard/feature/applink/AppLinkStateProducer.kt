@@ -1,7 +1,7 @@
 package com.artemchep.keyguard.feature.applink
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.runtime.Composable
 import com.artemchep.keyguard.common.model.DAppLinkState
@@ -36,7 +36,7 @@ import com.artemchep.keyguard.feature.navigation.state.onClick
 import com.artemchep.keyguard.feature.navigation.state.produceScreenState
 import com.artemchep.keyguard.feature.p2psync.model.DeviceRecordRules
 import com.artemchep.keyguard.platform.CurrentPlatform
-import com.artemchep.keyguard.provider.keyguard.applink.canLinkApps
+import com.artemchep.keyguard.provider.keyguard.canPairThroughRelay
 import com.artemchep.keyguard.provider.keyguard.keyguardPlatformName
 import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.res.app_link_connection_lan_off
@@ -46,6 +46,7 @@ import com.artemchep.keyguard.res.app_link_device_name_label
 import com.artemchep.keyguard.res.app_link_device_name_rename_text
 import com.artemchep.keyguard.res.app_link_link_another_device
 import com.artemchep.keyguard.res.app_link_remove_confirm_text
+import com.artemchep.keyguard.res.app_link_sync_watchtower_read_title
 import com.artemchep.keyguard.res.app_link_unlink_confirm_text
 import com.artemchep.keyguard.res.app_link_unlink_text
 import com.artemchep.keyguard.res.app_link_unlink_title
@@ -132,7 +133,7 @@ internal fun appLinkCanLinkFlow(
     getPurchased(),
     thisDeviceFlow,
 ) { premium, device ->
-    canLinkApps(premium, device.network)
+    canPairThroughRelay(premium, device.network.relayUrl)
 }
 
 /**
@@ -212,7 +213,7 @@ private fun appLinkThisDeviceDropdown(
     )
     this += FlatItemAction(
         id = "connection",
-        icon = Icons.Outlined.Dns,
+        icon = Icons.Outlined.Cloud,
         title = Res.string.app_link_connection_title.wrap(),
         onClick = onConnection,
     )
@@ -362,4 +363,5 @@ private fun DAppLinkSyncCategory.title(): TextHolder = when (this) {
     DAppLinkSyncCategory.URL_OVERRIDES -> TextHolder.Res(Res.string.urloverride_list_header_title)
     DAppLinkSyncCategory.URL_BLOCKS -> TextHolder.Res(Res.string.urlblock_list_header_title)
     DAppLinkSyncCategory.PRIVILEGED_APPS -> TextHolder.Res(Res.string.privilegedapps_list_header_title)
+    DAppLinkSyncCategory.WATCHTOWER_READ -> TextHolder.Res(Res.string.app_link_sync_watchtower_read_title)
 }

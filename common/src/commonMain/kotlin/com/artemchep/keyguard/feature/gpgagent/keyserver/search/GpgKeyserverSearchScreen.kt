@@ -6,7 +6,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import com.artemchep.keyguard.common.model.GpgKeyserverConfig
@@ -15,8 +14,9 @@ import com.artemchep.keyguard.common.model.getOrNull
 import com.artemchep.keyguard.feature.EmptySearchView
 import com.artemchep.keyguard.feature.home.vault.component.FlatDropdownSimpleExpressive
 import com.artemchep.keyguard.feature.qr.ScanQrButton
-import com.artemchep.keyguard.feature.servicedirectory.ServiceDirectoryListScaffold
-import com.artemchep.keyguard.ui.FlatItemTextContent
+import com.artemchep.keyguard.feature.search.list.SearchListScaffold
+import com.artemchep.keyguard.feature.servicedirectory.ServiceDirectoryBrowserButton
+import com.artemchep.keyguard.feature.servicedirectory.serviceDirectorySkeleton
 import com.artemchep.keyguard.res.Res
 import com.artemchep.keyguard.res.*
 import com.artemchep.keyguard.ui.icons.IconBox
@@ -36,37 +36,15 @@ fun GpgKeyserverSearchScreen(
     loadableState: Loadable<GpgKeyserverSearchState>,
 ) {
     val state = loadableState.getOrNull()
-    val filter = state?.filter?.collectAsState()
-    val query = filter?.value?.query?.text.orEmpty()
-
-    ServiceDirectoryListScaffold(
+    SearchListScaffold(
         loadableState = loadableState,
         title = stringResource(Res.string.gpg_keyserver_search_header_title),
-        url = state?.keyserverUrl ?: GpgKeyserverConfig.DEFAULT_URL,
         searchPlaceholder = stringResource(Res.string.gpg_keyserver_search_placeholder),
         errorText = stringResource(Res.string.gpg_keyserver_search_error_text),
-        filter = GpgKeyserverSearchState::filter,
-        content = GpgKeyserverSearchState::content,
-        filterRevision = GpgKeyserverSearchState.Filter::revision,
-        filterQuery = GpgKeyserverSearchState.Filter::query,
-        contentRevision = GpgKeyserverSearchState.Content::revision,
-        contentItems = GpgKeyserverSearchState.Content::items,
         itemKey = { it.key },
-        itemContentType = { it.contentType },
-        sectionNameOrNull = { null },
-        contentItemOrNull = { item ->
-            item as? GpgKeyserverSearchState.Item.Content
-        },
-        noItems = { modifier ->
-            NoItemsPlaceholder(
-                modifier = modifier,
-                hasQuery = query.isNotBlank(),
-            )
-        },
-        contentItem = { modifier, item ->
-            KeyItem(
-                modifier = modifier,
-                item = item,
+        toolbarActions = {
+            ServiceDirectoryBrowserButton(
+                url = state?.keyserverUrl ?: GpgKeyserverConfig.DEFAULT_URL,
             )
         },
         searchTrailing = {
@@ -74,16 +52,27 @@ fun GpgKeyserverSearchScreen(
                 onValueChange = state?.onScanned,
             )
         },
-    )
+        skeleton = {
+            serviceDirectorySkeleton()
+        },
+        noItems = { searching ->
+            NoItemsPlaceholder(
+                hasQuery = searching,
+            )
+        },
+    ) { item ->
+        KeyItem(
+            modifier = Modifier.animateItem(),
+            item = item,
+        )
+    }
 }
 
 @Composable
 private fun NoItemsPlaceholder(
-    modifier: Modifier = Modifier,
     hasQuery: Boolean,
 ) {
     EmptySearchView(
-        modifier = modifier,
         text = {
             Text(
                 text = stringResource(
@@ -101,7 +90,7 @@ private fun NoItemsPlaceholder(
 @Composable
 private fun KeyItem(
     modifier: Modifier,
-    item: GpgKeyserverSearchState.Item.Content,
+    item: GpgKeyserverSearchState.Item,
 ) {
     FlatDropdownSimpleExpressive(
         modifier = modifier,
@@ -110,22 +99,18 @@ private fun KeyItem(
         leading = {
             IconBox(Icons.Outlined.Key)
         },
-        content = {
-            FlatItemTextContent(
-                title = {
-                    Text(
-                        text = item.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                text = {
-                    Text(
-                        text = item.description,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
+        title = {
+            Text(
+                text = item.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        text = {
+            Text(
+                text = item.description,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         },
         trailing = {

@@ -19,6 +19,9 @@ import com.artemchep.keyguard.core.store.bitwarden.BitwardenCipher.Login.Passwor
 import com.artemchep.keyguard.provider.bitwarden.upload.PendingUploadFile
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration.Companion.days
@@ -160,13 +163,23 @@ data class BitwardenCipher(
         companion object
     }
 
-    @Serializable
+    @OptIn(ExperimentalSerializationApi::class)
+    @KeepGeneratedSerializer
+    @Serializable(with = Field.Serializer::class)
     data class Field(
         val name: String? = null,
         val value: String? = null,
         val linkedId: LinkedId? = null,
         val type: Type,
+        /**
+         * The id of the element in a native account, empty for every
+         * other account. It takes no part in equality, see [ElementId].
+         */
+        @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+        val elementId: ElementId = ElementId.Empty,
     ) {
+        object Serializer : ElementIdOmittingSerializer<Field>(generatedSerializer())
+
         @Serializable
         enum class Type {
             Text,
@@ -282,11 +295,22 @@ data class BitwardenCipher(
     ) {
         companion object;
 
-        @Serializable
+        @OptIn(ExperimentalSerializationApi::class)
+        @KeepGeneratedSerializer
+        @Serializable(with = PasswordHistory.Serializer::class)
         data class PasswordHistory(
             val password: String,
             val lastUsedDate: Instant? = null,
+            /**
+             * The id of the element in a native account, empty for every
+             * other account. It takes no part in equality, see [ElementId].
+             */
+            @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+            val elementId: ElementId = ElementId.Empty,
         ) {
+            object Serializer : ElementIdOmittingSerializer<PasswordHistory>(generatedSerializer())
+
+            /** A key worked out from the password and its date, never the element's id. */
             val id = kotlin.run {
                 val timestamp = lastUsedDate
                     ?.takeUnless { it.epochSeconds == 0L }
@@ -302,14 +326,24 @@ data class BitwardenCipher(
         )
 
         @optics
-        @Serializable
+        @OptIn(ExperimentalSerializationApi::class)
+        @KeepGeneratedSerializer
+        @Serializable(with = Uri.Serializer::class)
         data class Uri(
             val uri: String? = null,
             val uriChecksumBase64: String? = null,
             val match: MatchType? = null,
             val signatures: List<Signature> = emptyList(),
+            /**
+             * The id of the element in a native account, empty for every
+             * other account. It takes no part in equality, see [ElementId].
+             */
+            @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+            val elementId: ElementId = ElementId.Empty,
         ) {
             companion object;
+
+            object Serializer : ElementIdOmittingSerializer<Uri>(generatedSerializer())
 
             @Serializable
             data class Signature(
@@ -329,7 +363,9 @@ data class BitwardenCipher(
             }
         }
 
-        @Serializable
+        @OptIn(ExperimentalSerializationApi::class)
+        @KeepGeneratedSerializer
+        @Serializable(with = Fido2Credentials.Serializer::class)
         data class Fido2Credentials(
             val credentialId: String? = null,
             val keyType: String,
@@ -348,7 +384,15 @@ data class BitwardenCipher(
             val prfSecret: String? = null,
             /** See [DSecret.Login.Fido2Credentials.prfSecretWithoutUv]. */
             val prfSecretWithoutUv: String? = null,
-        )
+            /**
+             * The id of the element in a native account, empty for every
+             * other account. It takes no part in equality, see [ElementId].
+             */
+            @EncodeDefault(EncodeDefault.Mode.ALWAYS)
+            val elementId: ElementId = ElementId.Empty,
+        ) {
+            object Serializer : ElementIdOmittingSerializer<Fido2Credentials>(generatedSerializer())
+        }
     }
 
     @optics
@@ -868,11 +912,13 @@ fun BitwardenCipher.Companion.generated(): BitwardenCipher {
         null,
     )
     val name = listOf(
-        "**Lorem ipsum dolor sit amet**, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magnam aliquam quaerat voluptatem. Ut enim medicorum scientiam non ipsius artis, sed bonae valetudinis causa probamus, et gubernatoris ars, quia bene navigandi rationem habet, utilitate, non arte.\n" +
-                "\n" +
-                "Qui officia deserunt mollit anim id est voluptatem et dolorem. Ad haec et quae fugiamus refert omnia. Quod quamquam Aristippi est a Chrysippo praetermissum in Stoicis? Legimus tamen Diogenem, Antipatrum, Mnesarchum, Panaetium, multos alios in primisque familiarem nostrum Posidonium. Quid? Theophrastus mediocriterne delectat, cum tractat locos ab Aristotele ante tractatos? Quid? Epicurei num desistunt de isdem, de quibus ante dictum.\n" +
-                "\n" +
-                "Cum ita esset affecta, secundum non recte, si voluptas esset bonum, fuisse desideraturam. Idcirco enim non desideraret, quia, quod dolore caret, id in hominum consuetudine facilius fieri poterit et iustius?",
+        """
+            **Lorem ipsum dolor sit amet**, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magnam aliquam quaerat voluptatem. Ut enim medicorum scientiam non ipsius artis, sed bonae valetudinis causa probamus, et gubernatoris ars, quia bene navigandi rationem habet, utilitate, non arte.
+
+            Qui officia deserunt mollit anim id est voluptatem et dolorem. Ad haec et quae fugiamus refert omnia. Quod quamquam Aristippi est a Chrysippo praetermissum in Stoicis? Legimus tamen Diogenem, Antipatrum, Mnesarchum, Panaetium, multos alios in primisque familiarem nostrum Posidonium. Quid? Theophrastus mediocriterne delectat, cum tractat locos ab Aristotele ante tractatos? Quid? Epicurei num desistunt de isdem, de quibus ante dictum.
+
+            Cum ita esset affecta, secundum non recte, si voluptas esset bonum, fuisse desideraturam. Idcirco enim non desideraret, quia, quod dolore caret, id in hominum consuetudine facilius fieri poterit et iustius?
+        """.trimIndent(),
     )
     return BitwardenCipher(
         cipherId = Uuid.random().toString(),

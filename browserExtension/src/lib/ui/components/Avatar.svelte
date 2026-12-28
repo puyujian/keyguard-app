@@ -1,12 +1,12 @@
 <!--
-  The avatar of an item, as the app's AvatarBuilder (PasswordFilterItem.kt) and
-  VaultItemIcon2 (VaultListItem.kt): a rounded square with the site's icon in a
+  The avatar of an item, as the app's AvatarBuilder (Avatar.kt) and
+  VaultItemIcon2 (VaultItemIcon2.kt): a rounded square with the site's icon in a
   circle, or a monogram when there is no icon or it fails to load. Decorative.
 -->
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { BrowserItemIcon } from "../../protocol/messages";
-  import { fromBase64 } from "../../util/bytes";
+  import { fromBase64 } from "@keyguard/browser-shared/bytes";
   import { entryIcon } from "../entryIcons";
   import { initials, monogramAccent } from "../avatar";
 

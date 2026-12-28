@@ -503,6 +503,7 @@ jobs:
         run: >-
           python -m unittest
           scripts.test_verify_native_bundle.WindowsRuntimeTest
+          scripts.test_verify_native_bundle.MsixCliAliasTest
           scripts.test_run_native_package_smoke.WindowsLauncherTest
       - name: "Setup Gradle (x64)"
         if: matrix.msix_arch == 'x64'
@@ -569,11 +570,16 @@ jobs:
           Add-Content gradle.properties "msix_sideload_pfx_path=$($pfx -replace '\\', '/')"
           Add-Content gradle.properties "msix_sideload_publisher=$env:PUBLISHER"
           "signed=true" >> $env:GITHUB_OUTPUT
-      - name: "Build release app image"
+      - name: "Build release app image and portable ZIP"
         run: >-
           ./gradlew
-          :desktopApp:createReleaseDistributable
+          :desktopApp:packageReleasePortableZip
           "-Pkeyguard.nativeCargo.cargoOffline=true"
+      - name: "Verify portable ZIP"
+        run: >-
+          python scripts/verify_native_bundle.py portable
+          desktopApp/build/compose/binaries/main-release/portable
+          --arch ${{ matrix.native_arch }}
       - name: "Build MSIX"
         env:
           ORG_GRADLE_PROJECT_msix_sideload_pfx_password: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
@@ -645,38 +651,12 @@ jobs:
           python scripts/verify_native_bundle.py desktop
           (Join-Path $env:RUNNER_TEMP "keyguard-msi")
           --platform windows --arch ${{ matrix.native_arch }}
-      - name: "Unpack sideload MSIX"
-        shell: pwsh
-        run: |
-          $packages = @(Get-ChildItem "desktopApp/build/compose/binaries/main-release/msix/*.msix" |
-            Where-Object { $_.Name -notlike "*-store.msix" })
-          if ($packages.Count -ne 1) {
-            throw "Expected one ${{ matrix.msix_arch }} sideload MSIX package; found $($packages.Count)."
-          }
-          $toolArch = "${{ matrix.msix_arch }}"
-          $candidates = @(Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\$toolArch\makeappx.exe" `
-            -ErrorAction SilentlyContinue)
-          if ($candidates.Count -eq 0 -and $toolArch -ne "x64") {
-            $candidates = @(Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" `
-              -ErrorAction SilentlyContinue)
-          }
-          $makeappx = $candidates |
-            Sort-Object { [version]$_.Directory.Parent.Name } |
-            Select-Object -Last 1
-          if ($null -eq $makeappx) {
-            throw "makeappx.exe was not found for $toolArch or x64."
-          }
-          $target = Join-Path $env:RUNNER_TEMP "keyguard-msix"
-          & $makeappx.FullName unpack /o /p $packages[0].FullName /d $target
-          if ($LASTEXITCODE -ne 0) {
-            throw "makeappx unpack exited $LASTEXITCODE."
-          }
-      - name: "Verify final MSIX native bundle"
+      - name: "Unpack and verify final MSIX native bundles"
         shell: pwsh
         run: >-
-          python scripts/verify_native_bundle.py desktop
-          (Join-Path $env:RUNNER_TEMP "keyguard-msix")
-          --platform windows --arch ${{ matrix.native_arch }}
+          ./scripts/verify_windows_msix.ps1
+          -Directory desktopApp/build/compose/binaries/main-release/msix
+          -Architecture ${{ matrix.native_arch }}
       - name: "Verify MSIX signature"
         if: steps.msix-sign.outputs.signed == 'true'
         shell: pwsh
@@ -690,6 +670,13 @@ jobs:
           if ($signature.Status -ne "Valid") {
             throw "MSIX signature status is $($signature.Status)."
           }
+      - name: "Upload portable ZIP"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: app-windows-portable-${{ matrix.msix_arch }}
+          path: desktopApp/build/compose/binaries/main-release/portable/*.zip
+          if-no-files-found: error
+          retention-days: 1
       - name: 'Upload .msi'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -1096,6 +1083,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: app-windows-aarch64
+          path: artifacts
+      - name: "Download Windows portable ZIPs"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: app-windows-portable-*
+          merge-multiple: true
           path: artifacts
       # An unsigned MSIX can not be installed by the users, so it is
       # published only when the signing certificate was available.
@@ -1526,14 +1519,14 @@ jobs:
         if: steps.amo.outputs.status == 'absent'
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
         with:
-          package_json_file: browserExtension/package.json
+          package_json_file: package.json
       # The submission tool only: it uploads the zip that the build made. No
       # Wasm build, `pnpm generate` or install scripts; keyguard-crypto-wasm
       # stays a link to the missing Wasm build.
       - name: "Install dependencies"
         if: steps.amo.outputs.status == 'absent'
         working-directory: browserExtension
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: pnpm --filter 'keyguard-browser-extension...' install --frozen-lockfile --ignore-scripts
       # The publisher that `wxt submit` wraps, run directly: `wxt submit` first
       # loads wxt.config.ts and its modules, with the key in the environment.
       - name: "Submit for review"

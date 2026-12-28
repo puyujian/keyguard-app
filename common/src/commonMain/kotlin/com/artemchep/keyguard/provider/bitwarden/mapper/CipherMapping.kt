@@ -20,6 +20,8 @@ import com.artemchep.keyguard.provider.bitwarden.codec.transport.BitwardenTransp
 
 suspend fun BitwardenCipher.toDomain(
     getPasswordStrength: GetPasswordStrength,
+    revision: Long = 0L,
+    isKeptCopy: Boolean = false,
 ): DSecret {
     val type = domainType()
     val ignoredAlerts = ignoredAlerts
@@ -84,6 +86,8 @@ suspend fun BitwardenCipher.toDomain(
         environment = environment?.toDomain(),
         // other
         passwordHistory = passwordHistory.map(BitwardenCipher.Login.PasswordHistory::toDomain),
+        revision = revision,
+        isKeptCopy = isKeptCopy,
     )
 }
 
@@ -191,6 +195,7 @@ fun BitwardenCipher.Login.Uri.toDomain() = DSecret.Uri(
     uri = uri.orEmpty(),
     match = match?.toDomain(),
     signatures = signatures.map(BitwardenCipher.Login.Uri.Signature::toDomain),
+    elementId = elementId,
 )
 
 fun BitwardenCipher.Login.Uri.Signature.toDomain() = DSecret.Uri.Signature(
@@ -233,6 +238,7 @@ fun BitwardenCipher.Field.toDomain() = DSecret.Field(
     value = value,
     type = type.toDomain(),
     linkedId = linkedId?.toDomain(),
+    elementId = elementId,
 )
 
 fun BitwardenCipher.Field.Type.toDomain() = when (this) {
@@ -272,7 +278,10 @@ fun BitwardenCipher.Field.LinkedId.toDomain() = when (this) {
     BitwardenCipher.Field.LinkedId.Identity_FullName -> DSecret.Field.LinkedId.Identity_FullName
 }
 
-/** The inverse of [BitwardenCipher.Field.toDomain]. */
+/**
+ * The inverse of [BitwardenCipher.Field.toDomain], without the element's id: what it makes
+ * leaves the vault.
+ */
 internal fun DSecret.Field.toBitwardenField() = BitwardenCipher.Field(
     name = name,
     value = value,
@@ -395,6 +404,7 @@ fun BitwardenCipher.Login.Fido2Credentials.toDomain() = kotlin.run {
         creationDate = creationDate,
         prfSecret = prfSecret,
         prfSecretWithoutUv = prfSecretWithoutUv,
+        elementId = elementId,
     )
 }
 
@@ -405,6 +415,7 @@ fun BitwardenCipher.Login.PasswordHistory.toDomain() = DSecret.Login.PasswordHis
     // null will end up converted to the zero Unix timestamp.
     lastUsedDate = lastUsedDate
         ?.takeUnless { it.epochSeconds == 0L },
+    elementId = elementId,
 )
 
 fun BitwardenCipher.Login.PasswordStrength.toDomain() = PasswordStrength(

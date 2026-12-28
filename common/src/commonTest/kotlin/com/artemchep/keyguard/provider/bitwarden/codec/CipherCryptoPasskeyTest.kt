@@ -57,8 +57,8 @@ class CipherCryptoPasskeyTest {
         assertEquals(listOf(null), encrypted.login?.fido2Credentials?.map { it.prfSecretWithoutUv })
         assertEquals(
             listOf(
-                "{\"version\":1,\"credentials\":[{\"credentialId\":\"cred-1\",\"prfSecret\":\"$SECRET\"," +
-                    "\"prfSecretWithoutUv\":\"$SECRET_WITHOUT_UV\"}]}",
+                """{"version":1,"credentials":[{"credentialId":"cred-1","prfSecret":"$SECRET",""" +
+                    """"prfSecretWithoutUv":"$SECRET_WITHOUT_UV"}]}""",
             ),
             encrypted.fields.map { it.value },
         )
@@ -68,21 +68,15 @@ class CipherCryptoPasskeyTest {
     }
 
     @Test
-    fun `passkeys without a PRF secret write no field`() {
-        val encrypted = cipher(passkey("cred-1", prfSecret = null)).encrypt(identityEncrypt, identityEncrypt)
-        assertTrue(encrypted.fields.isEmpty())
-    }
-
-    @Test
     fun `a secret that the passkey still carries moves into the field`() {
         // A vault touched by the fork's own builds keeps the secret in the
         // passkey, and the document that upstream writes has no entry for it.
         val legacy = cipher(passkey("cred-1", SECRET))
             .copy(fields = listOf(userField, hidden("""{"version":1,"credentials":[]}""")))
-        val decrypted = legacy.transform(identityDecrypt, identityDecrypt)
+        val decrypted = legacy.decrypt(identityDecrypt, identityDecrypt)
         assertEquals(listOf(SECRET), decrypted.login?.fido2Credentials?.map { it.prfSecret })
 
-        val encrypted = decrypted.transform(identityEncrypt, identityEncrypt)
+        val encrypted = decrypted.encrypt(identityEncrypt, identityEncrypt)
         assertEquals(listOf(null), encrypted.login?.fido2Credentials?.map { it.prfSecret })
         assertEquals(
             listOf(
@@ -117,8 +111,8 @@ class CipherCryptoPasskeyTest {
             listOf(
                 userField,
                 hidden(
-                    "{\"version\":1,\"credentials\":[{\"credentialId\":\"cred-1\",\"prfSecret\":\"$SECRET\"}," +
-                        "{\"credentialId\":\"cred-2\",\"prfSecret\":\"$OTHER_SECRET\"}]}",
+                    """{"version":1,"credentials":[{"credentialId":"cred-1","prfSecret":"$SECRET"},""" +
+                        """{"credentialId":"cred-2","prfSecret":"$OTHER_SECRET"}]}""",
                 ),
             ),
             encrypted.fields,

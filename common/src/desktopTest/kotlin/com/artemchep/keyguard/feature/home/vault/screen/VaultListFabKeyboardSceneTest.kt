@@ -6,14 +6,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.LayoutDirection
 import com.artemchep.keyguard.feature.home.vault.model.TYPE_CHIPS
 import com.artemchep.keyguard.feature.home.vault.model.typeFilters
 import com.artemchep.keyguard.feature.navigation.NavigationComposeHarness
+import com.artemchep.keyguard.feature.navigation.click
 import com.artemchep.keyguard.feature.navigation.press
 import com.artemchep.keyguard.ui.assertFocusedFullyInView
 import com.artemchep.keyguard.ui.focusedNode
 import com.artemchep.keyguard.ui.focusedTexts
+import com.artemchep.keyguard.ui.mergedNodes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -21,6 +25,54 @@ import kotlin.test.assertTrue
 
 /** Arrow keys on the FABs on top of the vault list. */
 class VaultListFabKeyboardSceneTest {
+    @Test
+    fun scanIsASmallFabAboveRecentsAndFirstInKeyboardOrder() {
+        var scans = 0
+        forEachVaultListSize(
+            fabs = true,
+            scanAction = VaultScanAction { scans++ },
+        ) { size ->
+            val (history, newItem) = vaultFabs()
+            val scan = scene.mergedNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Scan QR code")
+            }
+            val bounds = scan.boundsInRoot
+            val recents = history.boundsInRoot
+            assertEquals(recents.size, bounds.size, size)
+            assertEquals(recents.right, bounds.right, size)
+            assertTrue(bounds.height < newItem.boundsInRoot.height, size)
+            assertTrue(recents.top - bounds.bottom in 0f..bounds.height, size)
+
+            focusSecondRow()
+            press(Key.DirectionDown)
+            repeat(2) { press(Key.DirectionRight) }
+            assertEquals(newItem.id, scene.focusedNode().id, size)
+            press(Key.DirectionLeft)
+            assertEquals(history.id, scene.focusedNode().id, size)
+            press(Key.DirectionLeft)
+            assertEquals(scan.id, scene.focusedNode().id, size)
+            val before = scans
+            press(Key.Enter)
+            assertEquals(before + 1, scans, size)
+        }
+    }
+
+    @Test
+    fun scanRemainsAvailableWithoutItemActions() {
+        var opened = false
+        withVaultList(
+            width = NavigationComposeHarness.NARROW_WIDTH,
+            height = NavigationComposeHarness.NARROW_HEIGHT,
+            scanAction = VaultScanAction { opened = true },
+        ) {
+            val scan = scene.mergedNodes().single {
+                it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Scan QR code")
+            }
+            click(scan.boundsInRoot.center)
+            assertTrue(opened)
+        }
+    }
+
     @Test
     fun downFromTheLastRowFocusesAFabAndUpReturnsToTheRow() = forEachVaultListSize(fabs = true) { size ->
         val fabs = vaultFabs().map { it.id }

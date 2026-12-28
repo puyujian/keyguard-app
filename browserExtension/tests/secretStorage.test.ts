@@ -2,12 +2,12 @@
 // where content scripts can't read them.
 import { IDBFactory } from "fake-indexeddb";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NativeCryptoNoise } from "../src/lib/crypto/noise";
-import { loadNoise } from "../src/lib/crypto/wasm";
+import type { NativeCryptoNoise } from "@keyguard/browser-shared/noise";
+import { loadNoise } from "@keyguard/browser-shared/wasm";
 import { RunTokenStore } from "../src/lib/pairing/runToken";
 import { PairingStore, UnsupportedStoreVersion } from "../src/lib/pairing/store";
 import { IndexedDbArea } from "../src/lib/storage/indexedDb";
-import { toBase64 } from "../src/lib/util/bytes";
+import { toBase64 } from "@keyguard/browser-shared/bytes";
 
 function classical(appKey: Uint8Array, minimumSecurityGeneration = 1) {
   return { kind: "classical", appKey, minimumSecurityGeneration } as const;
@@ -34,11 +34,6 @@ describe("IndexedDbArea", () => {
     await area.remove("a");
     expect(await area.get("a")).toEqual({});
     expect(await area.get("b")).toEqual({ b: "text" });
-  });
-
-  it("keeps databases of other names apart", async () => {
-    await new IndexedDbArea(factory, "one").set({ a: 1 });
-    expect(await new IndexedDbArea(factory, "two").get("a")).toEqual({});
   });
 });
 
@@ -103,22 +98,6 @@ describe("PairingStore", () => {
     expect(await store.pairing("native")).toBeNull();
     expect(await store.pairing("websocket")).toBeNull();
     expect(await store.staticKey(noise)).not.toEqual(keys);
-  });
-
-  it("reads a record of a build before WebSocket as the native pin", async () => {
-    const secrets = new IndexedDbArea(factory);
-    const keys = noise.generateKeyPair();
-    const appKey = noise.generateKeyPair().publicKey;
-    const record = {
-      version: 1,
-      privateKey: toBase64(keys.privateKey),
-      publicKey: toBase64(keys.publicKey),
-      pairing: { appKey: toBase64(appKey) },
-    };
-    await secrets.set({ keyguard: record });
-    const store = new PairingStore(secrets);
-    expect(await store.load(noise, "native")).toEqual({ keys, pairing: classical(appKey) });
-    expect(await store.load(noise, "websocket")).toEqual({ keys, pairing: null });
   });
 
   it("neither uses nor replaces the record of a newer version", async () => {

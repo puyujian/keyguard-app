@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { browser } from "wxt/browser";
+  import { tick } from "svelte";
+  import PhonePanel from "../../src/lib/ui/components/PhonePanel.svelte";
+  import { sectionLabel } from "../../src/lib/ui/identityLabels";
   import { t, tp } from "../../src/lib/i18n";
-  import { openActionPopup } from "../../src/lib/native/appex";
   import {
     itemIcon,
     type DetailsSide,
     type MenuEvent,
     type MenuItem,
+    type MenuPhoneStatus,
     type MenuRequest,
     type MenuView,
   } from "../../src/lib/page/messages";
@@ -14,12 +16,20 @@
   import Avatar from "../../src/lib/ui/components/Avatar.svelte";
   import AliasProviderIcon from "../../src/lib/ui/components/AliasProviderIcon.svelte";
   import Icon from "../../src/lib/ui/components/Icon.svelte";
+  import LoadingIndicator from "../../src/lib/ui/components/LoadingIndicator.svelte";
   import Logo from "../../src/lib/ui/components/Logo.svelte";
   import { contentHeight, type EmbeddedPort } from "../../src/lib/ui/embedded";
   import { PASSWORD_GENERATOR } from "../../src/lib/ui/features";
   import { itemMarkers, joined, type ItemMarker } from "../../src/lib/ui/itemDetails";
   import { on } from "svelte/events";
-  import { focusedButton, MenuFocus, onMenuKeydown, onMenuKeyup, revealUnpinned } from "../../src/lib/ui/menuKeyboard";
+  import {
+    focusedButton,
+    MenuFocus,
+    onDetailsKeydown,
+    onMenuKeydown,
+    onMenuKeyup,
+    revealUnpinned,
+  } from "../../src/lib/ui/menuKeyboard";
   import { errorText, statusTitle } from "../../src/lib/ui/statusText";
 
   interface Props {
@@ -29,14 +39,23 @@
 
   let { port, gate }: Props = $props();
 
-  let view = $state.raw<MenuView>({ kind: "loading" });
+  let view = $state.raw<MenuView | { kind: "disconnected" }>({ kind: "loading" });
   let busy = $state(false);
+  let disconnected = false;
+  let openingPopup = false;
   let pickingAlias = $state(false);
   let error = $state<string | null>(null);
   let root = $state<HTMLElement | undefined>();
   const menuFocus = new MenuFocus();
   const rtl = document.documentElement.dir === "rtl";
-  /** The login whose card shows beside the menu: Space on its row toggles it, see onMenuKeydown. */
+  // Login handles are nonempty. The phone button participates in the same keyboard navigation.
+  const phoneRow = "";
+  let phone = $state<MenuPhoneStatus["stage"]>();
+  const create = $derived(view.kind === "items" && view.create);
+  let panel = $state.raw<Extract<MenuEvent, { kind: "phone" }> | null>(null);
+  let savedScroll = 0;
+  // The menu may still be as tall as the phone panel until the host resizes it.
+  let clampedScroll: number | null = null;
   let selected = $state<string | null>(null);
   /** The side of the menu that the card beside it shows on, once the content script told. */
   let detailsSide: DetailsSide | null = null;
@@ -44,7 +63,17 @@
   $effect(() =>
     port.onEvent((event) => {
       switch (event.kind) {
+        case "disconnected":
+          // Normal dismissal also disconnects the port, sometimes before the frame disappears.
+          disconnected = true;
+          // A replacement status may still be waiting for the previous action's final busy event.
+          if (view.kind === "status") busy = false;
+          if (openingPopup) showToolbarInstructions();
+          return;
         case "view":
+          openingPopup = false;
+          clampedScroll = null;
+          if (panel && (event.refiltered || !event.phone)) clearPanel();
           if (event.refiltered) {
             selected = null;
             // The best matches are at the top.
@@ -53,17 +82,39 @@
           // Loading cards, keys or alias providers can move rows under the pointer.
           if (
             event.refiltered ||
+            event.view.kind === "identities" ||
             event.view.kind === "cards" ||
             event.view.kind === "keys" ||
             (event.view.kind === "items" && event.view.aliases)
           )
             gate.restart();
+          phone = event.phone;
           view = event.view;
           pickingAlias = false;
           error = null;
           return;
+        case "phone":
+          if (selected !== phoneRow) return;
+          if (!panel) {
+            clampedScroll = null;
+            savedScroll = window.scrollY;
+          }
+          if (panel?.seq !== event.seq) {
+            error = null;
+            gate.restart();
+          }
+          panel = event;
+          return;
+        case "phone_unavailable":
+          if (panel?.seq === event.seq) error = t("browser_extension_phone_fill_error");
+          return;
+        case "phone_stage":
+          if (phone !== event.stage) gate.restart();
+          phone = event.stage;
+          return;
         case "busy":
           busy = event.busy;
+          if (!busy) openingPopup = false;
           return;
         case "focus":
           if (root !== undefined) menuFocus.request(root);
@@ -71,7 +122,7 @@
         case "focus_row": {
           // Back from the card: the row of its login, or the first.
           if (root === undefined) return;
-          const row = rowOf(root, event.handle);
+          const row = rowOf(root, event.handle ?? phoneRow);
           menuFocus.request(root, row instanceof HTMLButtonElement ? row : undefined);
           return;
         }
@@ -82,7 +133,7 @@
           detailsSide = event.side;
           return;
         case "deselect":
-          selected = null;
+          clearPanel();
           return;
         case "error":
           error = errorText(event.error);
@@ -114,7 +165,7 @@
   /** The rows a [fixed] list shows: the half row tells that it scrolls. */
   const FIXED_ROWS = 2.5;
   /** A list of [MenuView] `fixedHeight`: its height doesn't tell which rows it has. */
-  const fixed = $derived(view.kind === "items" && view.fixedHeight === true);
+  const fixed = $derived(!panel && view.kind === "items" && view.fixedHeight === true);
   /** A login row that is never seen, to measure a [fixed] list by. */
   let probe = $state<HTMLElement | null>(null);
   /** The panel at the frame's bottom: an error, the footer. */
@@ -310,7 +361,9 @@
     if (selectionFrame !== 0) return;
     selectionFrame = requestAnimationFrame(() => {
       selectionFrame = 0;
-      const handle = view.kind === "items" ? selected : null;
+      // The compact view temporarily replaces the row that owns the selection.
+      if (panel) return;
+      const handle = view.kind === "items" || phone ? selected : null;
       const box = handle === null || root === undefined ? undefined : rowOf(root, handle)?.getBoundingClientRect();
       if (box === undefined) selected = null;
       const next =
@@ -324,7 +377,7 @@
           : next.handle === sent.handle && next.top === sent.top && next.height === sent.height;
       if (same) return;
       sentSelection = next;
-      port.send(next === null ? { kind: "deselect" } : { kind: "select", ...next });
+      port.send(next === null ? { kind: "deselect" } : { kind: "select", ...next, handle: next.handle || null });
     });
   }
 
@@ -342,22 +395,21 @@
     if (root !== undefined && view.kind !== "loading" && !busy) menuFocus.settle(root);
   });
 
+  /** The frame outlived the background. Replace actions that no longer work. */
+  function showToolbarInstructions() {
+    clearPanel();
+    phone = undefined;
+    view = { kind: "disconnected" };
+    error = errorText("popup_unavailable");
+  }
+
   /** Acts on trusted clicks only, once the menu was visible for a while. Enter clicks too, and Space but on a login's row. */
   function act(event: MouseEvent, request: MenuRequest) {
     if (busy || !gate.allows(event)) return;
+    if (disconnected && view.kind === "status") return showToolbarInstructions();
+    openingPopup = request.kind === "open_popup";
     error = null;
     port.send(request);
-  }
-
-  /**
-   * Opens the popup from the click itself: Firefox before 149 opens it only
-   * while it handles the user's input, which a message to the background
-   * isn't any more. Safari may open its popover instead.
-   */
-  function openPopup(event: MouseEvent) {
-    if (busy || !gate.allows(event)) return;
-    error = null;
-    openActionPopup(browser, import.meta.env.SAFARI).catch(() => undefined);
   }
 
   function pick(event: MouseEvent, item: MenuItem) {
@@ -365,23 +417,55 @@
     act(event, view.role === "otp" ? { kind: "totp", handle: item.handle } : { kind: "fill", handle: item.handle });
   }
 
+  function clearPanel() {
+    selected = null;
+    if (!panel) return;
+    panel = null;
+    error = null;
+    gate.restart();
+  }
+
+  function back() {
+    clearPanel();
+    sentSelection = null;
+    port.send({ kind: "deselect" });
+    void tick().then(() => {
+      if (!root || panel) return;
+      window.scrollTo(0, savedScroll);
+      if (window.scrollY < savedScroll) clampedScroll = window.scrollY;
+      const row = rowOf(root, phoneRow);
+      menuFocus.request(root, row instanceof HTMLButtonElement ? row : undefined);
+    });
+  }
+
+  // Space and a click on the phone row share the same selection. Hiding a card always works.
+  function select(handle: string | null) {
+    if (handle !== null) {
+      if (busy) return;
+      if (disconnected && view.kind === "status") return showToolbarInstructions();
+    }
+    selected = handle;
+  }
+
   function onKeydown(event: KeyboardEvent) {
     if (root === undefined) return;
+    const close = () => {
+      openingPopup = false;
+      port.send({ kind: "close" });
+    };
+    if (panel) return onDetailsKeydown(event, root, { back, close, rtl });
     onMenuKeydown(event, root, {
-      close: () => port.send({ kind: "close" }),
+      close,
       details: selected,
-      // Not while an action runs, which hides the card; hiding it always works.
-      select: (handle) => {
-        if (handle === null || !busy) selected = handle;
-      },
-      focusDetails: (handle) => port.send({ kind: "details_focus", handle }),
+      select,
+      focusDetails: (handle) => port.send({ kind: "details_focus", handle: handle || null }),
       rtl,
       side: detailsSide,
     });
   }
 
   function onKeyup(event: KeyboardEvent) {
-    if (root !== undefined) onMenuKeyup(event, root);
+    if (!panel && root !== undefined) onMenuKeyup(event, root);
   }
 
   // The frame got focus: only a request that came before it moves focus to a row.
@@ -436,6 +520,9 @@
     noteFocus();
   }}
   onresize={() => {
+    // Retry once only if the user has not scrolled since pressing Back.
+    if (clampedScroll === window.scrollY) window.scrollTo(0, savedScroll);
+    clampedScroll = null;
     reportSelection();
     reserveBottom();
   }}
@@ -449,7 +536,7 @@
   class={["menu", { fixed }]}
   bind:this={root}
   {@attach watchSize}
-  role="menu"
+  role={panel ? "group" : "menu"}
   aria-label={t("browser_extension_name")}
   aria-busy={busy}
   onfocusin={(event) => {
@@ -462,7 +549,35 @@
     <!-- Over the frame's top edge: the rows don't move. -->
     <div class="linear-progress busy" role="progressbar" aria-label={t("loading")}></div>
   {/if}
-  {#if view.kind === "loading"}
+  {#if panel}
+    <div
+      class="compact"
+      {@attach () => {
+        window.scrollTo(0, 0);
+        if (root) menuFocus.request(root);
+      }}
+    >
+      <button
+        class="btn btn-text btn-xs"
+        onclick={(event) => {
+          if (gate.allows(event)) back();
+        }}
+      >
+        <Icon name="arrow_back" size={16} />{t("browser_extension_phone_back_to_logins_button")}
+      </button>
+      {#if error}
+        <p class="banner" role="alert"><Icon name="error_outline" />{error}</p>
+      {/if}
+      <PhonePanel
+        status={panel.status}
+        origin={panel.origin}
+        {busy}
+        onaction={(event, action) => {
+          if (panel) act(event, { kind: "phone", seq: panel.seq, action });
+        }}
+      />
+    </div>
+  {:else if view.kind === "loading" || view.kind === "disconnected"}
     {#if placeholder}
       <div class="skeleton placeholder" role="progressbar" aria-label={t("loading")}></div>
     {/if}
@@ -472,7 +587,9 @@
       <p class="state-text title-small">{statusTitle(view.status)}</p>
     </div>
     <div class="actions">
-      <button class="btn btn-text btn-xs" onclick={openPopup}>{t("autofill_open_keyguard")}</button>
+      <button class="btn btn-text btn-xs" disabled={busy} onclick={(event) => act(event, { kind: "open_popup" })}>
+        {t("autofill_open_keyguard")}
+      </button>
     </div>
   {:else if view.kind === "locked"}
     <div class="state">
@@ -499,6 +616,33 @@
         <p class="body-small medium">{t("browser_extension_site_blocked_text")}</p>
       </div>
     </div>
+  {:else if view.kind === "identities"}
+    {#each view.items as item (item.handle)}
+      <button
+        class="row"
+        role="menuitem"
+        disabled={busy}
+        onclick={(event) => act(event, { kind: "fill_identity", handle: item.handle })}
+      >
+        <span class="tile primary"><Icon name="person_outline" size={20} /></span>
+        <span class="row-content">
+          <bdi class="row-title">{item.title.trim() || t("cipher_type_identity")}</bdi>
+          <span class="row-text">{sectionLabel(view.mode)}</span>
+        </span>
+      </button>
+    {:else}
+      <p class="empty body-medium">{t("browser_extension_identities_empty")}</p>
+    {/each}
+    {#if view.truncated}
+      <button
+        class="row text"
+        role="menuitem"
+        disabled={busy}
+        onclick={(event) => act(event, { kind: "more_identities" })}
+      >
+        {t("browser_extension_more_identities")}
+      </button>
+    {/if}
   {:else if view.kind === "cards"}
     {#each view.items as item (item.handle)}
       <button
@@ -692,23 +836,50 @@
       </p>
     {/if}
   {/if}
-  {#if error || (view.kind === "items" && view.create)}
+  {#if !panel && (error || create || phone)}
     <!-- The error and the footer, at the frame's bottom: see reserveBottom. -->
     <div class="bottom" bind:this={bottom}>
       {#if error}
         <p class="banner" role="alert"><Icon name="error_outline" />{error}</p>
       {/if}
-      {#if view.kind === "items" && view.create}
+      {#if create || phone}
         <div class="footer">
-          <button
-            class="action-badge state-layer"
-            role="menuitem"
-            disabled={busy}
-            onclick={(event) => act(event, { kind: "create" })}
-          >
-            <Icon name="add" size={16} />
-            {t("browser_extension_new_login")}
-          </button>
+          {#if create}
+            <button
+              class="action-badge state-layer"
+              role="menuitem"
+              disabled={busy}
+              onclick={(event) => act(event, { kind: "create" })}
+            >
+              <Icon name="add" size={16} />
+              {t("browser_extension_new_login")}
+            </button>
+          {/if}
+          {#if phone}
+            <button
+              class="action-badge state-layer phone"
+              role="menuitem"
+              data-handle={phoneRow}
+              aria-expanded={selected === phoneRow}
+              disabled={busy}
+              onclick={(event) => {
+                if (gate.allows(event)) select(selected === phoneRow ? null : phoneRow);
+              }}
+            >
+              {#if phone === "pending"}
+                <LoadingIndicator label={t("browser_extension_phone_pending_text")} size={16} contained={false} />
+              {:else}
+                <Icon name="smartphone" size={16} />
+              {/if}
+              {t(
+                phone === "setup"
+                  ? "browser_extension_phone_use_button"
+                  : phone === "pending"
+                    ? "browser_extension_phone_waiting_label"
+                    : "phone_share_fill",
+              )}
+            </button>
+          {/if}
         </div>
       {/if}
     </div>
@@ -800,22 +971,6 @@
   }
 
   /* An action's or a passkey's icon, in a tile of an avatar's size and shape. */
-  .tile {
-    --tile-size: 32px;
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    justify-content: center;
-    width: var(--tile-size);
-    height: var(--tile-size);
-    border-radius: calc(var(--tile-size) / 3);
-  }
-
-  .primary {
-    background: var(--primary-container);
-    color: var(--on-primary-container);
-  }
-
   .secondary {
     background: var(--secondary-container);
     color: var(--on-secondary-container);
@@ -962,10 +1117,32 @@
 
   .footer {
     display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 8px;
   }
 
-  /* Its one action wraps in a narrow frame, long words too: the menu doesn't scroll sideways. */
+  .compact {
+    padding: 4px 8px 8px;
+  }
+  .compact > .btn {
+    margin-bottom: 10px;
+    white-space: normal;
+  }
+  .compact:dir(rtl) > .btn :global(svg) {
+    transform: scaleX(-1);
+  }
+
+  .footer .phone {
+    margin-inline-start: auto;
+  }
+
+  .footer .phone[aria-expanded="true"] {
+    background: var(--primary-container);
+    color: var(--on-primary-container);
+  }
+
+  /* Each action wraps in a narrow frame, long words too: the menu doesn't scroll sideways. */
   .footer .action-badge {
     flex-shrink: 1;
     min-width: 0;

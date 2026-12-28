@@ -2,6 +2,7 @@ package com.artemchep.keyguard.feature.keyguardsync.devices
 
 import androidx.compose.runtime.Immutable
 import com.artemchep.keyguard.ui.ContextItem
+import com.artemchep.keyguard.ui.FlatItemAction
 import kotlinx.collections.immutable.ImmutableList
 import kotlin.time.Instant
 
@@ -36,8 +37,8 @@ data class KeyguardDevicesState(
     @Immutable
     data class Header(
         val health: Health,
-        /** The status line of the relay. */
-        val relayText: String,
+        /** The status line of the relay; `null` where the group has none to show. */
+        val relayText: String?,
         /** The other devices that hold the state of this one. */
         val upToDate: Int,
         /** The other active devices. */
@@ -54,15 +55,16 @@ data class KeyguardDevicesState(
         val label: String,
         /** The platform the device runs on: android, wear, ios, macos, windows, linux or desktop. */
         val platform: String,
-        val fingerprint: String,
+        /** `null` where the group shows none. */
+        val fingerprint: String?,
         val isThisDevice: Boolean,
-        /** For example "Added Oct 29, 2026". */
-        val addedText: String,
+        /** For example "Added Oct 29, 2026"; `null` where the group does not know. */
+        val addedText: String?,
         /** How this device reaches the device; `null` for this device. */
         val health: Health?,
         /**
-         * How the device is connected, or that it never was; `null` for this
-         * device, and while [lastSeen] says when the devices last had a session.
+         * How the device is connected, or that it never was. While reconnecting,
+         * show this alongside [lastSeen].
          */
         val statusText: String?,
         val lastSeen: LastSeen?,
@@ -70,7 +72,11 @@ data class KeyguardDevicesState(
         val onRemove: (() -> Unit)?,
         /** [onRemove] as a menu item. */
         val dropdown: ImmutableList<ContextItem>,
-    )
+        val details: FlatItemAction? = null,
+    ) {
+        /** The mesh has one menu per device. List rows open details directly. */
+        val meshActions: List<ContextItem> get() = details?.let { listOf(it) + dropdown } ?: dropdown
+    }
 
     /**
      * When the devices last had a session, and over what. The screens show the time
@@ -79,8 +85,8 @@ data class KeyguardDevicesState(
     @Immutable
     data class LastSeen(
         val at: Instant,
-        /** For example "relay". */
-        val transportText: String,
+        /** For example "relay"; `null` where the group does not know. */
+        val transportText: String?,
     )
 
     /** The texts that depend on what the group syncs. */

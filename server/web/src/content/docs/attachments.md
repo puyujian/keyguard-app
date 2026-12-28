@@ -8,19 +8,29 @@ platforms: [android, wear-os, linux, macos, windows]
 related: [items]
 ---
 
-Attach files to any item, such as a recovery code image or a key file. They
-sync with the item's Bitwarden or KeePass account. Keyguard previews common
-file types in memory, without saving them to disk.
+Attach files such as a recovery code image or a key file to a vault item.
+Keyguard previews common file types in memory, without saving them to disk.
 
 ## Add an attachment
 
 1. Open the item and select the edit (pencil) icon.
 2. In the **Attachments** section, select **Add more**.
 3. Choose a file.
-4. Select **Save**. The attachment shows **Pending upload** until the next
-   sync saves it to the account.
+4. Select **Save**.
 
 You can also drop files onto the edit screen to add them.
+
+On Bitwarden and KeePass, the attachment shows **Pending upload** until
+the next sync saves it to the account. [Private and shared vaults](/docs/peer-to-peer/vaults/)
+save the file on this device. To transfer it, keep Keyguard open and
+unlocked on both devices at the same time.
+
+By default, each device downloads files up to 4 MiB. To change this for a
+private or shared vault, select **Sync > Auto-download attachments**.
+
+Raising the limit includes existing attachments.
+Lowering it keeps files already downloaded. **On demand only** still lets
+you open files and use the offline settings below.
 
 ## Download an attachment
 
@@ -31,14 +41,21 @@ You can also drag a synced attachment from Item details into another app.
 Keyguard sends the file to the receiving app without a decrypted temporary copy.
 The receiving app or the operating system may keep its own copy.
 
-The **Downloads** screen, in the vault's menu, lists your downloads. A
-downloaded file stays until you select **Delete local file**.
+The **Downloads** screen in the vault's menu lists your downloads. Select
+**Delete local file** to remove a downloaded copy.
 
 | Platform | Saves to | Download |
 | --- | --- | --- |
 | Android | Keyguard's app storage | Continues in the background, and retries if it fails |
 | Linux, macOS | `keyguard` in your Downloads folder | Runs while Keyguard is open |
 | Windows | `ArtemChepurnyi\keyguard` in your Downloads folder | Runs while Keyguard is open |
+
+On desktop, Keyguard adds a unique ID to each filename on disk so attachments
+with the same name stay separate. The **Downloads** screen shows the original name.
+
+After you restart Keyguard on desktop, the list clears and the files stay on
+disk. Downloading the same attachment again creates another copy. Use your file
+manager to delete earlier copies.
 
 ## Keep an attachment available offline
 
@@ -50,13 +67,25 @@ without a network connection.
 2. Select **Make available offline**. The attachment shows **Saving for offline
    use**, then **Available offline**.
 
-The key to the copy stays in your vault, so the copy opens only while Keyguard
-is unlocked. Keyguard updates the copy after each sync and deletes it with the
-attachment. Each device keeps its own copies, and the **Downloads** screen
-doesn't list them.
+The key stays in your vault, so the copy opens only while Keyguard is
+unlocked. Each device updates its copies after sync. The **Downloads**
+screen doesn't list them.
 
-To delete the copy, select the attachment, then **Remove offline copy**. If the
-attachment shows **Couldn't save for offline use**, select **Retry**.
+Keyguard stops keeping an attachment offline when you select **Remove
+offline copy** or delete the attachment.
+
+In private and shared vaults, offline access and sync use the same
+encrypted file. Removing the offline copy keeps files you added or synced
+automatically. Even after you delete an attachment, its file can stay
+on the device while item history references it. Files opened on demand
+can expire after 24 hours without use.
+
+To clear temporary copies sooner, open the account in **Settings** and
+select **Sync > Manage storage**. Open the menu next to a file and select
+**Clear temporary copy**, or select **Clear cache** for all temporary copies.
+To open a cleared file again, you need another device that still has it.
+
+If the attachment shows **Couldn't save for offline use**, select **Retry**.
 
 In **Settings > Other**, turn on **Make all attachments available offline** to
 keep synced attachments offline, including new ones. Keyguard skips
@@ -69,7 +98,7 @@ you make by hand download on any network.
 
 While the setting is on, attachments up to that size don't show
 **Make available offline** or **Remove offline copy**. Turning it off, or
-lowering the size, deletes only the copies the setting made.
+lowering the size, keeps attachments you made available offline by hand.
 
 ## Preview an attachment
 

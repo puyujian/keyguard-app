@@ -7,6 +7,7 @@ import KeyguardShared
 /// device. Leaving the screen stops the pairing.
 struct KeyguardPairView: View {
     @State private var model: KeyguardPairingModel
+    private let initial: VaultQrResult?
     private let title: String
     /// Shown while linking needs Premium.
     private let premiumNote: String
@@ -20,9 +21,11 @@ struct KeyguardPairView: View {
         title: String,
         premiumNote: String,
         addAnotherTitle: String,
+        initial: VaultQrResult? = nil,
         onComplete: @escaping () -> Void
     ) {
         _model = State(wrappedValue: KeyguardPairingModel(makeSource: makeSource))
+        self.initial = initial
         self.title = title
         self.premiumNote = premiumNote
         self.addAnotherTitle = addAnotherTitle
@@ -76,6 +79,9 @@ struct KeyguardPairView: View {
         }
         .navigationTitle(title)
         .observing(start: model.start, stop: model.stop)
+        .onChange(of: snapshot.step is KeyguardPairingStepSnapshot.Scan, initial: true) { _, ready in
+            if ready, let code = initial?.take() { model.submitScannedCode(text: code) }
+        }
         // The vault locked.
         .onChange(of: model.didComplete) { _, completed in
             if completed { onComplete() }
@@ -84,7 +90,7 @@ struct KeyguardPairView: View {
 }
 
 /// Links a device: a menu asks which of the two devices shows the code, so the pairing
-/// starts right away. Dimmed while disabled.
+/// starts right away.
 struct KeyguardPairMenuRow: View {
     let title: String
     let text: String
@@ -99,11 +105,13 @@ struct KeyguardPairMenuRow: View {
             KeyguardPairMethodButtons(pair: pair)
         } label: {
             DetailRowLabel(
-                systemImage: systemImage, title: title, subtitle: text, disclosure: "chevron.up.chevron.down"
+                systemImage: isEnabled ? systemImage : "lock",
+                title: title,
+                subtitle: text,
+                disclosure: isEnabled ? "chevron.up.chevron.down" : nil
             )
             .touchTarget()
             .contentShape(Rectangle())
-            .opacity(isEnabled ? 1 : 0.5)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -146,7 +154,12 @@ struct KeyguardPremiumNote: View {
     let text: String
 
     var body: some View {
-        Label(text, systemImage: "star.circle")
-            .foregroundStyle(.orange)
+        Label {
+            Text(text)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "star.circle")
+                .foregroundStyle(.orange)
+        }
     }
 }

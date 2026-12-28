@@ -214,6 +214,8 @@ public data class NativeOpenPgpKeyComponentIndex(
     val keygrips: List<String>,
     val storedSecretMaterial: Boolean,
     val agentOperations: Set<NativeOpenPgpAgentOperation>,
+    /** The message reader supports this algorithm, independent of key validity or secret availability. */
+    val supportsMessageDecryption: Boolean = false,
 )
 
 public data class NativeOpenPgpLegacyDesignatedRevoker(
@@ -657,6 +659,12 @@ public interface NativeOpenPgpClearVerificationSession : AutoCloseable {
     override fun close()
 }
 
+public class NativeOpenPgpDetachedSignFinal(
+    val signature: ByteArray,
+    /** OpenPGP hash algorithm ID from the completed signature packet. */
+    val hashAlgorithmId: Int,
+)
+
 public interface NativeOpenPgpDetachedSigningSession : AutoCloseable {
     /** Supplies at most 64 KiB of the exact file body to sign. */
     public fun update(
@@ -666,7 +674,10 @@ public interface NativeOpenPgpDetachedSigningSession : AutoCloseable {
     )
 
     /** Finishes and consumes this session, returning the detached signature. */
-    public fun finish(): ByteArray
+    public fun finish(): ByteArray = finishWithMetadata().signature
+
+    /** Finishes and consumes this session, including the digest used by the signer. */
+    public fun finishWithMetadata(): NativeOpenPgpDetachedSignFinal
 
     /** Releases this session. This operation is idempotent. */
     override fun close()
@@ -1135,6 +1146,10 @@ public object NativeCryptoOpenPgp {
         referenceTimeEpochSeconds: Long?,
         enableCompression: Boolean,
     ): NativeOpenPgpEncryptResult {
+        val stagedOutputs = mutableListOf<ByteArray>()
+        var totalOutputSize = 0L
+        var primaryFailure: Throwable? = null
+        var resultData: ByteArray? = null
         val session = openEncryption(
             publicKeys = publicKeys,
             candidateRevocationKeys = candidateRevocationKeys,
@@ -1146,10 +1161,6 @@ public object NativeCryptoOpenPgp {
             referenceTimeEpochSeconds = referenceTimeEpochSeconds,
             enableCompression = enableCompression,
         )
-        val stagedOutputs = mutableListOf<ByteArray>()
-        var totalOutputSize = 0L
-        var primaryFailure: Throwable? = null
-        var resultData: ByteArray? = null
         val result = try {
             content.forEachStreamChunk { offset, length ->
                 totalOutputSize = stageOutput(
@@ -1179,7 +1190,7 @@ public object NativeCryptoOpenPgp {
             resultData?.fill(0)
             throw failure
         } finally {
-            stagedOutputs.forEach { output -> output.fill(0) }
+            stagedOutputs.wipeChunks()
             try {
                 session.close()
             } catch (closeFailure: Throwable) {
@@ -1289,12 +1300,6 @@ public object NativeCryptoOpenPgp {
         referenceTimeEpochSeconds: Long?,
         allowSignedOnly: Boolean,
     ): NativeOpenPgpDecryptResult {
-        val session = openDecryption(
-            privateKeys = privateKeys,
-            verificationPublicKeys = verificationPublicKeys,
-            referenceTimeEpochSeconds = referenceTimeEpochSeconds,
-            allowSignedOnly = allowSignedOnly,
-        )
         val stagedPlaintext = BoundedOpenPgpPlaintextAccumulator(
             operation = "open_pgp_decrypt",
             maximumBytes = MAX_IN_MEMORY_PLAINTEXT_BYTES,
@@ -1302,6 +1307,12 @@ public object NativeCryptoOpenPgp {
         var primaryFailure: Throwable? = null
         var resultData: ByteArray? = null
         var deferredCloseFailure: Throwable? = null
+        val session = openDecryption(
+            privateKeys = privateKeys,
+            verificationPublicKeys = verificationPublicKeys,
+            referenceTimeEpochSeconds = referenceTimeEpochSeconds,
+            allowSignedOnly = allowSignedOnly,
+        )
         val result = try {
             content.forEachStreamChunk { offset, length ->
                 stagedPlaintext.stage(session.update(content, offset, length))
@@ -1360,8 +1371,8 @@ public object NativeCryptoOpenPgp {
         )
         return NativeOpenPgpDetachedSigningSessionImpl(
             NativeCrypto.openSession(
-                operationName = "open_pgp_detached_sign.stream_open",
-                operation = OpenPgpDetachedSignStreamOpenOperationProto(
+                operationName = "open_pgp_detached_sign_with_metadata.stream_open",
+                operation = OpenPgpDetachedSignWithMetadataStreamOpenOperationProto(
                     OpenPgpDetachedSignStreamOpenRequestProto(
                         privateKey = privateKey,
                         preferredFingerprint = preferredFingerprint,
@@ -1846,10 +1857,8 @@ internal class BoundedOpenPgpPlaintextAccumulator(
                 code = NativeCryptoErrorCode.RESOURCE_LIMIT,
             )
         }
-        if (output.isNotEmpty()) {
-            chunks += output
-            size += output.size
-        }
+        chunks.stageChunk(output)
+        size += output.size
     }
 
     fun commit(): ByteArray {
@@ -1880,7 +1889,7 @@ internal class BoundedOpenPgpPlaintextAccumulator(
     }
 
     private fun clear() {
-        chunks.forEach { chunk -> chunk.fill(0) }
+        chunks.wipeChunks()
         chunks.clear()
         size = 0
     }
@@ -1968,17 +1977,29 @@ private class NativeOpenPgpDetachedSigningSessionImpl(
         val output = delegate.update(data, offset, length)
         if (output.isNotEmpty()) {
             output.fill(0)
-            malformedOpenPgp("open_pgp_detached_sign.stream_update")
+            malformedOpenPgp("open_pgp_detached_sign_with_metadata.stream_update")
         }
     }
 
-    override fun finish(): ByteArray = delegate.finish().also { signature ->
-        if (signature.isEmpty()) malformedOpenPgp("open_pgp_detached_sign.stream_finish")
+    override fun finishWithMetadata(): NativeOpenPgpDetachedSignFinal {
+        val operation = "open_pgp_detached_sign_with_metadata.stream_finish"
+        return decodePayload<OpenPgpDetachedSignFinalProto>(operation, delegate.finish())
+            .toPublicDetachedSignFinal(operation)
     }
 
     override fun close() {
         delegate.close()
     }
+}
+
+internal fun OpenPgpDetachedSignFinalProto.toPublicDetachedSignFinal(
+    operation: String,
+): NativeOpenPgpDetachedSignFinal {
+    if (signature.isEmpty() || hashAlgorithmId !in 1..UByte.MAX_VALUE.toInt()) {
+        signature.fill(0)
+        malformedOpenPgp(operation)
+    }
+    return NativeOpenPgpDetachedSignFinal(signature, hashAlgorithmId)
 }
 
 private class NativeOpenPgpClearSigningSessionImpl(
@@ -2144,7 +2165,7 @@ private fun OpenPgpCertificateMaterialReconcileV2SuccessProto
         expectedInputPresence: List<Boolean>,
     ): NativeOpenPgpCertificateMaterialReconcileV2Result.Success {
     val outputs = OwnedReconcileV2Outputs(this)
-    val withheldSet = withheldReasons.toSet()
+    val withheldSet = withheldReasons.toPublicWithheldReasons(operation, outputs)
     validateReconcileV2Success(
         operation = operation,
         expectedPrimaryFingerprint = expectedPrimaryFingerprint,
@@ -2167,9 +2188,7 @@ private fun OpenPgpCertificateMaterialReconcileV2SuccessProto
         transferableSecretKey = transferableSecretKey,
         primaryFingerprint = primaryFingerprint,
         contributions = publicContributions,
-        withheldReasons = withheldSet.mapTo(mutableSetOf()) { reason ->
-            reason.toPublicCertificateMaterialWithheldReason(operation)
-        },
+        withheldReasons = withheldSet,
     )
 }
 
@@ -2178,13 +2197,11 @@ private fun OpenPgpCertificateMaterialReconcileV2SuccessProto.validateReconcileV
     expectedPrimaryFingerprint: String,
     expectedInputPresence: List<Boolean>,
     outputs: OwnedReconcileV2Outputs,
-    withheldSet: Set<OpenPgpCertificateMaterialWithheldReasonProto>,
+    withheldSet: Set<NativeOpenPgpCertificateMaterialWithheldReason>,
 ) {
     validateReconcileV2InputPresence(operation, expectedInputPresence, outputs)
     validateReconcileV2OutputMaterial(operation, expectedPrimaryFingerprint, outputs)
     if (!contributions.isComplete()) outputs.malformed(operation)
-    if (withheldReasons.size != withheldSet.size) outputs.malformed(operation)
-    if (OpenPgpCertificateMaterialWithheldReasonProto.UNSPECIFIED in withheldSet) outputs.malformed(operation)
     validateReconcileV2WithheldReasons(operation, outputs, withheldSet)
 }
 
@@ -2215,10 +2232,10 @@ private fun OpenPgpCertificateMaterialReconcileV2SuccessProto.validateReconcileV
 private fun OpenPgpCertificateMaterialReconcileV2SuccessProto.validateReconcileV2WithheldReasons(
     operation: String,
     outputs: OwnedReconcileV2Outputs,
-    withheldSet: Set<OpenPgpCertificateMaterialWithheldReasonProto>,
+    withheldSet: Set<NativeOpenPgpCertificateMaterialWithheldReason>,
 ) {
     val noTransferablePublic =
-        OpenPgpCertificateMaterialWithheldReasonProto.NO_TRANSFERABLE_PUBLIC_CERTIFICATE in withheldSet
+        NativeOpenPgpCertificateMaterialWithheldReason.NO_TRANSFERABLE_PUBLIC_CERTIFICATE in withheldSet
     val localPublicWithheld = transferablePublicCertificate != null &&
         !localPublicMaterial.contentEquals(transferablePublicCertificate)
     val secretWithheld = localSecretMaterial != null &&
@@ -2238,12 +2255,12 @@ private fun OpenPgpCertificateMaterialContributionsProto.secretContributionsAreP
     existingSecret != null && incomingSecret != null
 
 private fun hasLocalPublicWithheldReason(
-    reasons: Set<OpenPgpCertificateMaterialWithheldReasonProto>,
-): Boolean = OpenPgpCertificateMaterialWithheldReasonProto.LOCAL_PUBLIC_EVIDENCE in reasons
+    reasons: Set<NativeOpenPgpCertificateMaterialWithheldReason>,
+): Boolean = NativeOpenPgpCertificateMaterialWithheldReason.LOCAL_PUBLIC_EVIDENCE in reasons
 
 private fun hasSecretWithheldReason(
-    reasons: Set<OpenPgpCertificateMaterialWithheldReasonProto>,
-): Boolean = OpenPgpCertificateMaterialWithheldReasonProto.SECRET_MATERIAL_NOT_TRANSFERABLE in reasons
+    reasons: Set<NativeOpenPgpCertificateMaterialWithheldReason>,
+): Boolean = NativeOpenPgpCertificateMaterialWithheldReason.SECRET_MATERIAL_NOT_TRANSFERABLE in reasons
 
 private fun OpenPgpCertificateMaterialContributionsProto.toPublicCertificateMaterialContributions(
     operation: String,
@@ -2357,25 +2374,27 @@ private fun OpenPgpCertificateMaterialInputContributionProto
     )
 }
 
-private fun OpenPgpCertificateMaterialWithheldReasonProto
-    .toPublicCertificateMaterialWithheldReason(
-        operation: String,
-    ): NativeOpenPgpCertificateMaterialWithheldReason =
-    when (this) {
-        OpenPgpCertificateMaterialWithheldReasonProto.NO_TRANSFERABLE_PUBLIC_CERTIFICATE -> {
-            NativeOpenPgpCertificateMaterialWithheldReason.NO_TRANSFERABLE_PUBLIC_CERTIFICATE
-        }
+private fun List<Int>.toPublicWithheldReasons(
+    operation: String,
+    outputs: OwnedReconcileV2Outputs,
+): Set<NativeOpenPgpCertificateMaterialWithheldReason> {
+    val reasons = mapTo(mutableSetOf()) { wireValue ->
+        when (wireValue) {
+            OPEN_PGP_WITHHELD_REASON_NO_TRANSFERABLE_PUBLIC_CERTIFICATE ->
+                NativeOpenPgpCertificateMaterialWithheldReason.NO_TRANSFERABLE_PUBLIC_CERTIFICATE
 
-        OpenPgpCertificateMaterialWithheldReasonProto.LOCAL_PUBLIC_EVIDENCE -> {
-            NativeOpenPgpCertificateMaterialWithheldReason.LOCAL_PUBLIC_EVIDENCE
-        }
+            OPEN_PGP_WITHHELD_REASON_LOCAL_PUBLIC_EVIDENCE ->
+                NativeOpenPgpCertificateMaterialWithheldReason.LOCAL_PUBLIC_EVIDENCE
 
-        OpenPgpCertificateMaterialWithheldReasonProto.SECRET_MATERIAL_NOT_TRANSFERABLE -> {
-            NativeOpenPgpCertificateMaterialWithheldReason.SECRET_MATERIAL_NOT_TRANSFERABLE
-        }
+            OPEN_PGP_WITHHELD_REASON_SECRET_MATERIAL_NOT_TRANSFERABLE ->
+                NativeOpenPgpCertificateMaterialWithheldReason.SECRET_MATERIAL_NOT_TRANSFERABLE
 
-        OpenPgpCertificateMaterialWithheldReasonProto.UNSPECIFIED -> malformedOpenPgp(operation)
+            else -> outputs.malformed(operation)
+        }
     }
+    if (reasons.size != size) outputs.malformed(operation)
+    return reasons
+}
 
 private fun OpenPgpCertificateMaterialInputErrorReasonProto
     .toPublicCertificateInputError(): NativeOpenPgpCertificateMaterialInputError? =
@@ -3196,6 +3215,7 @@ private fun OpenPgpKeyComponentIndexV2Proto.toPublic(
         keygrips = keygrips,
         storedSecretMaterial = storedSecretMaterial,
         agentOperations = agentOperations.toPublicAgentOperations(),
+        supportsMessageDecryption = supportsMessageDecryption,
     )
 }
 
@@ -3251,6 +3271,9 @@ private const val OPEN_PGP_RENEWAL_AUTHORIZATION_AUTHENTICATED = 1
 private const val OPEN_PGP_RENEWAL_AUTHORIZATION_TEMPLATE_ONLY = 2
 private const val OPEN_PGP_REVOCATION_STATUS_NOT_REVOKED = 1
 private const val OPEN_PGP_REVOCATION_STATUS_REVOKED = 2
+private const val OPEN_PGP_WITHHELD_REASON_NO_TRANSFERABLE_PUBLIC_CERTIFICATE = 1
+private const val OPEN_PGP_WITHHELD_REASON_LOCAL_PUBLIC_EVIDENCE = 2
+private const val OPEN_PGP_WITHHELD_REASON_SECRET_MATERIAL_NOT_TRANSFERABLE = 3
 
 private inline fun <reified T> decodePayload(
     operation: String,

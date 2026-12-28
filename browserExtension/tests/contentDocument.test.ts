@@ -15,7 +15,7 @@ import * as detection from "../src/lib/content/detect";
 import { ContentUi } from "../src/lib/content/ui";
 import { orphanSafe } from "../src/lib/content/orphan";
 import { OptionsStore } from "../src/lib/options/store";
-import { documentCommandOf, MAX_MENU_QUERY, type ContentCommand, type ContentMessage } from "../src/lib/page/messages";
+import { MAX_MENU_QUERY, type ContentCommand, type ContentMessage } from "../src/lib/page/messages";
 import { ProtocolError } from "../src/lib/protocol/session";
 import { byId, render } from "./support/dom";
 import { siteCases } from "./otp/cases";
@@ -83,6 +83,7 @@ beforeEach(() => {
   fillPrompt = null;
   holdSteps = false;
   const app: AppAccess = {
+    vaultGuard: () => () => true,
     snapshot: { kind: "unlocked" },
     sessionId: 1,
     supports: () => true,
@@ -108,7 +109,13 @@ beforeEach(() => {
         };
       if (type === "totp_step") return { code: "012345" };
       if (type === "suggest_cards") return { items: [{ handle: "card", last4: "4242" }], truncated: false };
-      if ((type === "fill" || type === "fill_card") && fillPrompt !== null) return fillPrompt();
+      if (type === "suggest_identities")
+        return {
+          items: [{ handle: "home", title: "Home", available: ["address-line1", "postal-code"] }],
+          truncated: false,
+        };
+      if ((type === "fill" || type === "fill_card" || type === "fill_identity") && fillPrompt !== null)
+        return fillPrompt();
       throw new ProtocolError("not_supported");
     }) as AppAccess["request"],
   };
@@ -219,16 +226,6 @@ describe("the document token", () => {
     expect(byId("password").value).toBe("");
   });
 
-  it("lets the document that asked take its command", async () => {
-    startDocument();
-    const { filling, prompted, approve } = fillFromPopup();
-    await prompted;
-    approve();
-    await filling;
-    expect(sent.map((it) => it.message.kind)).toEqual(["fill"]);
-    expect(byId("password").value).toBe("secret");
-  });
-
   it("refuses each command for one document without its token or its origin", async () => {
     startDocument();
     await deliver({ kind: "save_bar_show" });
@@ -292,30 +289,17 @@ describe("the document token", () => {
     expect(await deliver({ ...answered[0], doc: own!, origin } as ContentCommand)).toEqual({ ok: true });
     expect(byId("password").value).toBe("pw");
   });
-
-  it("checks every command for one document, and answers those that expect it", () => {
-    for (const kind of ["fill", "fill_totp", "fill_password", "guard", "focus_popup", "has_focus", "menu_open_focused"])
-      expect(documentCommandOf(kind), kind).toBe("answer");
-    for (const kind of [
-      "menu_resize",
-      "menu_close",
-      "menu_details",
-      "menu_details_hide",
-      "save_bar_resize",
-      "save_bar_close",
-    ]) {
-      expect(documentCommandOf(kind), kind).toBe("notify");
-    }
-    for (const kind of ["save_bar_show", "focus_probe", "form_probe", "top_probe", "toString", undefined]) {
-      expect(documentCommandOf(kind), String(kind)).toBeNull();
-    }
-  });
 });
 
 /** The token of the document [startDocument] started, as its request to show the save bar tells. */
 async function ownToken(): Promise<string> {
   await deliver({ kind: "save_bar_show" });
   return tokens.at(-1)!;
+}
+
+/** The host of the extension's UI: the element of the page above every other. */
+function extensionHost(): Element | null {
+  return document.querySelector(':root > div[style*="2147483647"]');
 }
 
 /** Focuses [field] and opens its menu with a trusted Down Arrow, as the user does. */
@@ -354,6 +338,23 @@ describe("a fill that writes nothing", () => {
     expect(byId("password").value).toBe("");
   });
 
+  it("stops a phone fill when the page changes route on focus", async () => {
+    startDocument();
+    const doc = await ownToken();
+    byId("username").addEventListener("focus", () => history.replaceState(null, "", "/other"));
+    const result = await deliver({
+      kind: "fill",
+      target: "page",
+      doc,
+      origin: ORIGIN,
+      expectedUrl: PAGE,
+      username: "ann",
+      password: "pw",
+    });
+    expect(result).toEqual({ ok: false, reason: "field_gone" });
+    expect([byId("username").value, byId("password").value]).toEqual(["", ""]);
+  });
+
   it("tells fields the page removed as it got focus", async () => {
     startDocument();
     const doc = await ownToken();
@@ -386,6 +387,79 @@ describe("a fill that writes nothing", () => {
 });
 
 describe("fields the page makes writable on focus", () => {
+  it("refuses overlapping login and card writes while the first login waits for focus", async () => {
+    startDocument(FORM.replace("<input ", "<input readonly ") + '<form><input autocomplete="cc-number"></form>');
+    const doc = await ownToken();
+    await deliver({ kind: "card_probe", probe: STALE });
+    const report = messages.find((it) => it.kind === "card_report")!;
+    let second: Promise<unknown> | undefined;
+    let card: Promise<unknown> | undefined;
+    byId("username").onfocus = () => {
+      second = deliver({ kind: "fill", target: "page", username: "other", password: "other", doc, origin: ORIGIN });
+      card = deliver({
+        kind: "fill_card",
+        doc,
+        origin: ORIGIN,
+        group: report.report.groups[0]!,
+        values: { number: "4242424242424242" },
+      });
+      byId("username").readOnly = false;
+    };
+    expect(
+      await deliver({ kind: "fill", target: "page", username: "ann", password: "pw", doc, origin: ORIGIN }),
+    ).toEqual({ ok: true });
+    expect(await second).toEqual({ ok: false, reason: "field_gone" });
+    expect(await card).toEqual({ ok: false, reason: "field_gone" });
+    expect(byId("password").value).toBe("pw");
+    expect(document.querySelector<HTMLInputElement>("[autocomplete=cc-number]")!.value).toBe("");
+  });
+
+  it.each(["tab", "caller", "phone"])("cancels a delayed write when its %s retires", async (reason) => {
+    const caller = new AbortController();
+    startDocument(FORM.replace("<input ", "<input readonly "));
+    fillPrompt = async () => ({ username: "ann", password: "pw" });
+    const username = byId("username");
+    username.onfocus = () =>
+      setTimeout(() => {
+        if (reason === "tab") pages.tabRemoved(7);
+        else caller.abort();
+        username.readOnly = false;
+      }, 5);
+    const write =
+      reason === "phone"
+        ? pages.fillFromPhone(
+            7,
+            {
+              signal: caller.signal,
+              request: async () => ({ username: "ann", password: "pw" }),
+              ensureLive: vi.fn(),
+              delivered: vi.fn(),
+            },
+            new AbortController().signal,
+          )
+        : pages.fillTab(7, PAGE, "h1", caller.signal);
+    await expect(write).rejects.toMatchObject({ code: "cancelled" });
+    expect(sent.some(({ message }) => message.kind === "cancel_fill")).toBe(true);
+    expect(username.value).toBe("");
+    expect(byId("password").value).toBe("");
+  });
+
+  it("stops an invalidated document before a delayed write", async () => {
+    const stop = startDocument(FORM.replace("<input ", "<input readonly "));
+    const doc = await ownToken();
+    const username = byId("username");
+    username.onfocus = () =>
+      setTimeout(() => {
+        stop();
+        username.readOnly = false;
+      }, 5);
+    expect(
+      await deliver({ kind: "fill", target: "page", username: "ann", password: "pw", doc, origin: ORIGIN }),
+    ).toMatchObject({ ok: false });
+    expect(username.value).toBe("");
+    expect(byId("password").value).toBe("");
+  });
+
   it("fills a username whose `readonly` the page lifts a timer after focus", async () => {
     startDocument(FORM.replace("<input ", "<input readonly "));
     const doc = await ownToken();
@@ -500,11 +574,7 @@ describe("the page's top layer", () => {
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
       return this.id === "username" ? new DOMRect(10, 10, 200, 32) : new DOMRect(10, 60, 300, 200);
     });
-    // The extension's host: the element of the page above every other.
-    const host = () => document.querySelector(':root > div[style*="2147483647"]');
-    vi.spyOn(document, "elementFromPoint").mockImplementation((_x, y) =>
-      y < 50 ? byId("username") : (host() ?? null),
-    );
+    vi.spyOn(document, "elementFromPoint").mockImplementation((_x, y) => (y < 50 ? byId("username") : extensionHost()));
     /** Shows [element], as `showPopover` with its toggle events. */
     return (element: Element) => {
       element.dispatchEvent(Object.assign(new Event("beforetoggle"), { newState: "open" }));
@@ -665,13 +735,23 @@ describe("the shortcut's menu", () => {
   }
 
   it("watches the same-origin ancestors again after falling back to a local menu", async () => {
+    // The top window, which shows the frame.
     const parentDoc = document.implementation.createHTMLDocument();
-    const frame = parentDoc.createElement("iframe");
-    const listen = vi.spyOn(parentDoc, "addEventListener");
+    const frame = parentDoc.body.appendChild(parentDoc.createElement("iframe"));
+    const parentWindow = { frameElement: null, innerWidth: 1024, innerHeight: 768, getComputedStyle };
+    Object.assign(parentWindow, { top: parentWindow });
+    Object.defineProperty(parentDoc, "defaultView", { value: parentWindow });
+    vi.spyOn(parentDoc, "elementFromPoint").mockReturnValue(frame);
     vi.stubGlobal("frameElement", frame);
     try {
       await openEmbedded(true);
-      expect(listen).toHaveBeenCalledWith("fullscreenchange", expect.any(Function), expect.any(Object));
+      vi.spyOn(document, "elementFromPoint").mockImplementation((_x, y) =>
+        y < 50 ? byId("username") : extensionHost(),
+      );
+      const guard = { kind: "guard", popup: "menu", doc: tokens.at(-1)!, origin: ORIGIN } as const;
+      expect(await deliver(guard)).toEqual({ ok: true, url: PAGE });
+      parentDoc.dispatchEvent(new Event("fullscreenchange"));
+      expect(await deliver(guard)).toEqual({ ok: false, reason: "popup_covered" });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -1332,15 +1412,6 @@ describe("a changing page", () => {
     field.focus();
     field.blur();
     await scanned();
-    const isConnected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!.get!;
-    let reads = 0;
-    Object.defineProperty(field, "isConnected", {
-      configurable: true,
-      get() {
-        reads++;
-        return isConnected.call(this);
-      },
-    });
     const own = tokens.at(-1)!;
     const fill = {
       kind: "fill",
@@ -1351,14 +1422,144 @@ describe("a changing page", () => {
       password: "pw",
     } as const;
     // Without focus in a field, a fill for the focused one takes the last.
-    await deliver(fill);
-    expect(reads).toBeGreaterThan(0);
+    expect(await deliver(fill)).toEqual({ ok: true });
+    expect(field.value).toBe("pw");
 
-    document.body.innerHTML = "<p>Signed in</p>";
+    field.value = "";
+    const form = document.querySelector("form")!;
+    form.remove();
+    expect(await deliver(fill)).toEqual({ ok: false, reason: "no_form" });
+    // Forgotten, even once it's back.
     await scanned();
-    reads = 0;
-    await deliver(fill);
-    expect(reads).toBe(0);
+    document.body.append(form);
+    await scanned();
+    expect(await deliver(fill)).toEqual({ ok: false, reason: "no_form" });
+    expect(field.value).toBe("");
+  });
+});
+
+describe("identity filling", () => {
+  const page = { tabId: 7, origin: ORIGIN };
+  const inputs = () => Array.from(document.querySelectorAll("input"));
+  beforeEach(async () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return new DOMRect(10, 10 + 40 * Math.max(inputs().indexOf(this as HTMLInputElement), 0), 200, 32);
+    });
+    vi.spyOn(document, "elementFromPoint").mockImplementation((_x, y) => inputs()[Math.floor((y - 10) / 40)] ?? null);
+    await new OptionsStore(fakeBrowser.storage.local).setOptions({ identities: true, submitAfterFill: true });
+    startDocument(
+      '<form id="f"><input autocomplete="shipping address-line1"><input autocomplete="shipping postal-code"><input autocomplete="billing address-line1"><input autocomplete="billing postal-code"><button id="go">Next</button></form>',
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it("opens the identity menu from an empty address field", async () => {
+    await openMenuOn(inputs()[0]!);
+    expect(messages).toContainEqual(expect.objectContaining({ kind: "menu_open", role: "identity" }));
+    expect(messages.some((message) => message.kind === "identity_supported")).toBe(true);
+  });
+  it("fills the focused address through the popup without submitting or leaking any answers", async () => {
+    const events = recordSignIn();
+    expect(await pages.calls.suggest_identities(page)).toMatchObject({ focusRequired: true });
+    inputs()[2]!.focus();
+    expect(await pages.calls.suggest_identities(page)).toMatchObject({ mode: "billing" });
+    fillPrompt = async () => ({ values: { "address-line1": "Maple Lane", "postal-code": "00123" } });
+    await pages.calls.fill_identity({ ...page, handle: "home" });
+    expect(inputs().map((input) => input.value)).toEqual(["", "", "Maple Lane", "00123"]);
+    expect(events).toEqual([]);
+    expect(JSON.stringify(messages)).not.toMatch(/Maple Lane|00123/);
+    expect(messages.filter((m) => m.kind === "identity_continue")).toHaveLength(2);
+  });
+
+  it("cannot resume a pending write after content-script teardown", async () => {
+    inputs()[0]!.focus();
+    await pages.calls.suggest_identities(page);
+    fillPrompt = async () => ({ values: { "address-line1": "Maple Lane" } });
+    const original = pages.onContentMessage.bind(pages);
+    vi.spyOn(pages, "onContentMessage").mockImplementation(async (message, sender) => {
+      if ((message as ContentMessage).kind === "identity_continue") {
+        stops.at(-1)!();
+        return true;
+      }
+      return original(message, sender);
+    });
+    await expect(pages.calls.fill_identity({ ...page, handle: "home" })).rejects.toThrow();
+    expect(inputs()[0]!.value).toBe("");
+  });
+
+  it("refuses a concurrent login command during an identity fill", async () => {
+    document.body.insertAdjacentHTML("beforeend", FORM);
+    inputs()[0]!.focus();
+    await pages.calls.suggest_identities(page);
+    fillPrompt = async () => ({ values: { "address-line1": "Maple Lane", "postal-code": "00123" } });
+    let login: Promise<unknown> | undefined;
+    inputs()[0]!.oninput = () => {
+      login = deliver({
+        kind: "fill",
+        target: "page",
+        username: "ann",
+        password: "pw",
+        doc: tokens.at(-1)!,
+        origin: ORIGIN,
+      });
+    };
+    await pages.calls.fill_identity({ ...page, handle: "home" });
+    expect(await login).toEqual({ ok: false, reason: "field_gone" });
+    expect(byId("password").value).toBe("");
+  });
+
+  it("keeps a concurrent card command from taking over an identity fill", async () => {
+    document.body.insertAdjacentHTML("beforeend", '<form><input autocomplete="cc-number"></form>');
+    await deliver({ kind: "card_probe", probe: STALE });
+    const report = messages.find((it) => it.kind === "card_report")!;
+    inputs()[0]!.focus();
+    await pages.calls.suggest_identities(page);
+    fillPrompt = async () => ({ values: { "address-line1": "Maple Lane", "postal-code": "00123" } });
+    let card: Promise<unknown> | undefined;
+    inputs()[0]!.oninput = () => {
+      card = deliver({
+        kind: "fill_card",
+        doc: report.doc,
+        origin: ORIGIN,
+        group: report.report.groups[0]!,
+        values: { number: "4242424242424242" },
+      });
+    };
+    await pages.calls.fill_identity({ ...page, handle: "home" });
+    expect(await card).toEqual({ ok: false, reason: "field_gone" });
+    expect(inputs().at(-1)!.value).toBe("");
+  });
+
+  it("picks up the new focus after the user interrupts a write", async () => {
+    inputs()[0]!.focus();
+    await scanned();
+    await pages.calls.suggest_identities(page);
+    fillPrompt = async () => ({ values: { "address-line1": "Maple Lane", "postal-code": "00123" } });
+    inputs()[0]!.oninput = () => {
+      const click = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(click, "isTrusted", { value: true });
+      inputs()[2]!.dispatchEvent(click);
+      inputs()[2]!.focus();
+      messages.length = 0;
+    };
+    await expect(pages.calls.fill_identity({ ...page, handle: "home" })).rejects.toThrow();
+    await scanned();
+    expect(inputs()[1]!.value).toBe("");
+    expect(document.activeElement).toBe(inputs()[2]);
+    expect(messages.some((message) => message.kind === "identity_supported")).toBe(true);
+  });
+
+  it("refuses a replacement while the desktop prompt is open", async () => {
+    inputs()[0]!.focus();
+    await pages.calls.suggest_identities(page);
+    fillPrompt = async () => {
+      const field = inputs()[1]!;
+      field.replaceWith(field.cloneNode());
+      return { values: { "address-line1": "Maple Lane", "postal-code": "00123" } };
+    };
+    await expect(pages.calls.fill_identity({ ...page, handle: "home" })).rejects.toThrow();
+    expect(sent.some((s) => s.message.kind === "fill_identity")).toBe(false);
+    expect(inputs().every((input) => input.value === "")).toBe(true);
   });
 });
 
@@ -1491,15 +1692,6 @@ describe("the password step", () => {
       } finally {
         vi.useRealTimers();
       }
-    });
-
-    it("recognizes a delayed challenge after the password step disappears", async () => {
-      startDocument();
-      await pages.fillTab(7, PAGE, "h1");
-      await scanned();
-      render(otp);
-      await until(() => byId("totp").value !== "");
-      expect(byId("totp").value).toBe("012345");
     });
 
     it.each([

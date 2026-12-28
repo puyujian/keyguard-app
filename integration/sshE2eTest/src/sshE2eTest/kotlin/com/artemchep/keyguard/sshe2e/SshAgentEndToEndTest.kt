@@ -62,7 +62,7 @@ class SshAgentEndToEndTest {
                 AgentIpcLocation.UnixDirectory(parent = workRoot.toString(), exactName = "ipc")
             }
             sshSocket = if (isWindows()) {
-                "\\\\.\\pipe\\kg-sshe2e-$token-agent"
+                """\\.\pipe\kg-sshe2e-$token-agent"""
             } else {
                 workRoot.resolve("a.sock")
                     .toAbsolutePath()
@@ -76,8 +76,9 @@ class SshAgentEndToEndTest {
         @AfterClass
         @OptIn(kotlin.io.path.ExperimentalPathApi::class)
         fun teardown() {
-            runCatching { if (::launcher.isInitialized) launcher.stop() }
+            val shutdown = runCatching { if (::launcher.isInitialized) launcher.close() }
             runCatching { if (::workRoot.isInitialized) workRoot.deleteRecursively() }
+            shutdown.getOrThrow()
         }
 
         private fun buildAndLocateBinary(repoRoot: Path): Path {
@@ -150,7 +151,7 @@ class SshAgentEndToEndTest {
         private fun randomHex(bytes: Int): String {
             val buf = ByteArray(bytes)
             SecureRandom().nextBytes(buf)
-            return buf.joinToString("") { "%02x".format(it) }
+            return buf.toHexString()
         }
 
         private fun executableName(name: String): String =
@@ -174,7 +175,7 @@ class SshAgentEndToEndTest {
                 processor = TestSshAgentRequestProcessor(keys),
                 authToken = ByteArray(32).also { SecureRandom().nextBytes(it) },
             )
-            try {
+            defaultLauncher.use {
                 defaultLauncher.start(
                     ipcLocation = AgentIpcLocation.UnixDirectory(
                         parent = workRoot.toString(),
@@ -199,8 +200,6 @@ class SshAgentEndToEndTest {
                 } else {
                     assertEquals("no-autostart\n", Files.readString(gpgConfig))
                 }
-            } finally {
-                defaultLauncher.stop()
             }
             assertTrue(Files.notExists(socket), "The default socket must be cleaned up on shutdown")
         }
@@ -487,11 +486,11 @@ class SshAgentEndToEndTest {
             authToken = ByteArray(32).also { SecureRandom().nextBytes(it) },
         )
         val socket = if (isWindows()) {
-            "\\\\.\\pipe\\kg-sshe2e-$token-certificate"
+            """\\.\pipe\kg-sshe2e-$token-certificate"""
         } else {
             dir.resolve("c.sock").toAbsolutePath().toString()
         }
-        try {
+        launcher.use {
             launcher.start(
                 ipcLocation = if (isWindows()) {
                     AgentIpcLocation.WindowsPipe(prefix = "", exactName = "kg-sshe2e-$token-certificate-ipc")
@@ -501,8 +500,6 @@ class SshAgentEndToEndTest {
                 sshSocket = socket,
             )
             block(SshCli(socket))
-        } finally {
-            launcher.stop()
         }
     }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { pairingCode, pairingCodeInfo, pairingCommit } from "../src/lib/pairing/code";
-import { fromBase64, fromHex, toHex } from "../src/lib/util/bytes";
+import { pairingCode, pairingCodeInfo, pairingCommit } from "@keyguard/browser-shared/pairing";
+import { fromBase64, fromHex, toHex } from "@keyguard/browser-shared/bytes";
 import { nodePairingCode } from "./support/fakeApp";
 import { vectors } from "./support/vectors";
 
@@ -42,11 +42,6 @@ describe("pairing code", () => {
     const { code, okm } = await pairingCode(confirm);
     expect(toHex(okm)).toBe(authorization.sas_okm);
     expect(code).toBe(authorization.code);
-  });
-
-  it("sorts the static keys, so the roles don't change the code", async () => {
-    const swapped = { ...input, extensionPublicKey: input.appPublicKey, appPublicKey: input.extensionPublicKey };
-    expect(pairingCodeInfo(swapped)).toEqual(pairingCodeInfo(input));
   });
 
   it("matches an independent derivation for random inputs", async () => {

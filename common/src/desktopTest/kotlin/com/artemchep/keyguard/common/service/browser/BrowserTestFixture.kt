@@ -15,6 +15,7 @@ import com.artemchep.keyguard.common.model.AddCredentialCipherRequest
 import com.artemchep.keyguard.common.model.AddCredentialCipherRequestPasskeyData
 import com.artemchep.keyguard.common.model.AddUriCipherRequest
 import com.artemchep.keyguard.common.model.CliAgentUsageDetails
+import com.artemchep.keyguard.common.model.CliAgentUsageHistoryRequestType
 import com.artemchep.keyguard.common.model.DCollection
 import com.artemchep.keyguard.common.model.DEquivalentDomains
 import com.artemchep.keyguard.common.model.DFolder
@@ -140,6 +141,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -167,6 +169,9 @@ internal const val FIREFOX_WS_ORIGIN = "moz-extension://0f1e2d3c-4b5a-6978-8796-
 internal const val SAFARI_WS_ORIGIN = BrowserOrigin.SAFARI_WEBSOCKET
 internal const val TIMEOUT = 10_000L
 internal const val ACCOUNT_ID = "account"
+
+/** Long enough for the app to handle a packet it took, where nothing shows that it did. */
+internal const val SETTLE = 200L
 
 /** The details of a browser's row of the request log. */
 internal val AddCliAgentUsageHistoryRequest.browserDetails: CliAgentUsageDetails.Browser
@@ -367,21 +372,36 @@ internal class BrowserFixture(
         getProfiles = object : GetProfiles {
             override fun invoke(): Flow<List<DProfile>> = profiles
         },
-        getSuggestions = GetSuggestionsImpl(
-            getAutofillDefaultMatchDetection = defaultMatchDetection,
+        loginMatcher = BrowserLoginMatcher(
+            getSuggestions = GetSuggestionsImpl(
+                getAutofillDefaultMatchDetection = defaultMatchDetection,
+                getUrlBlocks = getUrlBlocks,
+                cipherUrlCheck = cipherUrlCheck,
+            ),
+            equivalentDomainsBuilderFactory = EquivalentDomainsBuilderFactory(
+                logRepository = RecordingLogRepository(),
+                getEquivalentDomains = object : GetEquivalentDomains {
+                    override fun invoke(): Flow<List<DEquivalentDomains>> = equivalentDomains
+                },
+            ),
             getUrlBlocks = getUrlBlocks,
+            blockedUrlCheck = BlockedUrlCheckImpl(cipherUrlCheck),
             cipherUrlCheck = cipherUrlCheck,
-        ),
-        equivalentDomainsBuilderFactory = EquivalentDomainsBuilderFactory(
-            logRepository = RecordingLogRepository(),
-            getEquivalentDomains = object : GetEquivalentDomains {
-                override fun invoke(): Flow<List<DEquivalentDomains>> = equivalentDomains
+            getAutofillDefaultMatchDetection = defaultMatchDetection,
+            // The last of the uses that autofill and the passkeys recorded.
+            getCipherLastUsed = object : GetCipherLastUsed {
+                override fun invoke(cipherIds: Set<String>): IO<Map<String, Instant>> = ioEffect {
+                    if (lastUsedFails) throw IOException("The read failed")
+                    val autofill = synchronized(autofillHistory) { autofillHistory.map { it.cipherId to it.instant } }
+                    val passkey = synchronized(passkeyHistory) { passkeyHistory.map { it.cipherId to it.instant } }
+                    (autofill + passkey)
+                        .filter { (cipherId, _) -> cipherId in cipherIds }
+                        .groupBy({ it.first }, { it.second })
+                        .mapValues { (_, instants) -> instants.max() }
+                }
             },
+            logRepository = log,
         ),
-        getUrlBlocks = getUrlBlocks,
-        blockedUrlCheck = BlockedUrlCheckImpl(cipherUrlCheck),
-        cipherUrlCheck = cipherUrlCheck,
-        getAutofillDefaultMatchDetection = defaultMatchDetection,
         getAutofillCopyTotp = object : GetAutofillCopyTotp {
             override fun invoke(): Flow<Boolean> = copyTotp
         },
@@ -406,18 +426,6 @@ internal class BrowserFixture(
         addCipherUsedAutofillHistory = object : AddCipherUsedAutofillHistory {
             override fun invoke(request: AddCipherOpenedHistoryRequest): IO<Unit> = ioEffect {
                 synchronized(autofillHistory) { autofillHistory += request }
-            }
-        },
-        // The last of the uses that autofill and the passkeys recorded.
-        getCipherLastUsed = object : GetCipherLastUsed {
-            override fun invoke(cipherIds: Set<String>): IO<Map<String, Instant>> = ioEffect {
-                if (lastUsedFails) throw IOException("The read failed")
-                val autofill = synchronized(autofillHistory) { autofillHistory.map { it.cipherId to it.instant } }
-                val passkey = synchronized(passkeyHistory) { passkeyHistory.map { it.cipherId to it.instant } }
-                (autofill + passkey)
-                    .filter { (cipherId, _) -> cipherId in cipherIds }
-                    .groupBy({ it.first }, { it.second })
-                    .mapValues { (_, instants) -> instants.max() }
             }
         },
         addUriCipher = object : AddUriCipher {
@@ -759,6 +767,18 @@ internal class BrowserPipe {
     private val toServer = Channel<ByteArray>(Channel.UNLIMITED)
     private val toClient = Channel<ByteArray>(Channel.UNLIMITED)
 
+    /** How many packets the extension sent. */
+    private val packetsSent = MutableStateFlow(0)
+
+    /** How many packets the app took. */
+    private val packetsTaken = MutableStateFlow(0)
+
+    /** How many times the app asked for a packet. */
+    private val packetsAsked = MutableStateFlow(0)
+
+    /** Whether a write of the app waits for the [writeGate]. */
+    private val writeHeld = MutableStateFlow(false)
+
     lateinit var serving: Job
 
     /** While set, every write of the app waits for it. */
@@ -770,10 +790,18 @@ internal class BrowserPipe {
     var sentGate: CompletableDeferred<Unit>? = null
 
     val server = object : AgentDuplexChannel {
-        override suspend fun readPacket(): ByteArray? = toServer.receiveCatching().getOrNull()
+        override suspend fun readPacket(): ByteArray? {
+            packetsAsked.update { it + 1 }
+            return toServer.receiveCatching().getOrNull()
+                ?.also { packetsTaken.update { it + 1 } }
+        }
 
         override suspend fun writePacket(packet: ByteArray): Boolean {
-            writeGate?.await()
+            writeGate?.let { gate ->
+                writeHeld.value = true
+                gate.await()
+                writeHeld.value = false
+            }
             val sent = toClient.trySend(packet.copyOf()).isSuccess
             sentGate?.await()
             return sent
@@ -784,6 +812,7 @@ internal class BrowserPipe {
         override suspend fun read(): ByteArray? = toClient.receiveCatching().getOrNull()
 
         override suspend fun write(bytes: ByteArray) {
+            packetsSent.update { it + 1 }
             toServer.send(bytes.copyOf())
         }
 
@@ -792,6 +821,26 @@ internal class BrowserPipe {
         override suspend fun close() {
             toServer.close()
         }
+    }
+
+    /** Waits until a write of the app waits for the [writeGate]. */
+    suspend fun awaitHeldWrite() {
+        withTimeout(TIMEOUT) { writeHeld.first { it } }
+    }
+
+    /**
+     * Waits until the app started or dropped every request sent so far: only
+     * then it asks for the next packet. It doesn't while the [writeGate] holds
+     * an answer that it gives at once, see [awaitTaken].
+     */
+    suspend fun awaitAccepted() {
+        withTimeout(TIMEOUT) { packetsAsked.first { it > packetsSent.value } }
+    }
+
+    /** Waits until the app took every packet sent so far, and had the time to handle the last one. */
+    suspend fun awaitTaken() {
+        withTimeout(TIMEOUT) { packetsTaken.first { it >= packetsSent.value } }
+        delay(SETTLE)
     }
 
     /** The app ended the stream. */
@@ -841,7 +890,7 @@ internal class BrowserClient(
         call(
             """{"id":$id,"type":"hello","protocol":$protocol,
                 "capabilities":[
-                    "passkeys","save","email_aliases","links","cards","keys","totp_step","save_preview"
+                    "passkeys","save","email_aliases","links","cards","identities","keys","totp_step","save_preview"
                 ]}""",
         )
 
@@ -932,6 +981,33 @@ internal suspend fun pair(
     val response = checkNotNull(client.receive())
     response.string("token")?.let { client.runToken = it }
     return prompt to response
+}
+
+/** Hold the writer until the release has finished, then replace its vault before the response. */
+internal suspend fun BrowserFixture.queuedRelease(
+    client: BrowserClient,
+    request: String,
+    approve: Boolean? = true,
+): JsonObject {
+    val sent = CompletableDeferred<Unit>()
+    client.pipe.sentGate = sent
+    try {
+        client.call("""{"id":9,"type":"unlock"}""")
+        client.send(request)
+        if (approve != null) {
+            val prompt = service.approvals.first { it.isNotEmpty() }.single()
+            service.respondToApproval(prompt.id, approved = approve)
+        }
+        withTimeout(TIMEOUT) {
+            val alias = CliAgentUsageHistoryRequestType.BROWSER_CREATE_EMAIL_ALIAS
+            while (recorded().none { it.cipherId != null || it.request == alias }) delay(10)
+        }
+        lock()
+        unlock()
+    } finally {
+        sent.complete(Unit)
+    }
+    return client.receiveResponse(11)
 }
 
 internal suspend fun paired(fixture: BrowserFixture): BrowserClient {

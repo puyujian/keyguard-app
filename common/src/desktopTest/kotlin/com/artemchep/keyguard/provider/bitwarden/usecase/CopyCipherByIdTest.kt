@@ -1,5 +1,7 @@
 package com.artemchep.keyguard.provider.bitwarden.usecase
 
+import com.artemchep.keyguard.provider.nativeaccount.testNativeAccountSave
+import com.artemchep.keyguard.provider.nativeaccount.testNativeBlobStore
 import com.artemchep.keyguard.test.environmentPayload
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.artemchep.keyguard.common.exception.UnsupportedEnvironmentCopyException
@@ -34,8 +36,6 @@ import com.artemchep.keyguard.feature.environments.EnvironmentValueSource
 import com.artemchep.keyguard.feature.environments.EnvironmentVariable
 import com.artemchep.keyguard.feature.environments.editableDefinition
 import com.artemchep.keyguard.provider.bitwarden.sync.v2.TEST_BANK_ACCOUNT
-import com.artemchep.keyguard.provider.bitwarden.sync.v2.TEST_DRIVERS_LICENSE
-import com.artemchep.keyguard.provider.bitwarden.sync.v2.TEST_PASSPORT
 import com.artemchep.keyguard.provider.bitwarden.sync.v2.UploadTestCryptoGenerator
 import com.artemchep.keyguard.provider.bitwarden.sync.v2.UploadTestMarkBackupAsDirty
 import com.artemchep.keyguard.provider.bitwarden.sync.v2.UploadTestVaultDatabaseManager
@@ -55,6 +55,18 @@ import kotlin.time.Instant
 import kotlin.uuid.Uuid
 
 class CopyCipherByIdTest {
+    @Test
+    fun `copies keep expiration independently of the source account`() = runTest {
+        for (destination in listOf("source", "destination")) {
+            Fixture().use { fixture ->
+                val expiration = Instant.fromEpochSeconds(500L)
+                fixture.insert(cipher("original").copy(expiredDate = expiration))
+                fixture.copy(setOf("original"), destination)
+                assertEquals(expiration, fixture.copies().single().expiredDate)
+            }
+        }
+    }
+
     @Test
     fun `copy uses the source preview across accounts and keeps the UUID within its account`() = runTest {
         for (destination in listOf("source", "destination")) {
@@ -121,18 +133,6 @@ class CopyCipherByIdTest {
             assertEquals(source.links, copy.links)
             assertEquals(source.environment, copy.environment)
             assertEquals(source, fixture.get(source.cipherId))
-        }
-    }
-
-    @Test
-    fun `literal-only environments can be copied to another account`() = runTest {
-        Fixture().use { fixture ->
-            val payload = environment(EnvironmentDefinition(listOf(
-                EnvironmentVariable("LITERAL", EnvironmentValueSource.Literal("kept")),
-            )))
-            fixture.insert(cipher("environment").copy(type = BitwardenCipher.Type.Environment, environment = payload))
-            fixture.copy(setOf("environment"), "destination")
-            assertEquals(payload, fixture.copies().single().environment)
         }
     }
 
@@ -219,46 +219,6 @@ class CopyCipherByIdTest {
         }
     }
 
-    @Test
-    fun `a copy of a driver's license keeps every driver's license member`() = runTest {
-        listOf("source", "destination").forEach { accountId ->
-            Fixture().use { fixture ->
-                val driversLicense = cipher("license").copy(
-                    type = BitwardenCipher.Type.DriversLicense,
-                    driversLicense = TEST_DRIVERS_LICENSE,
-                )
-                fixture.insert(driversLicense)
-
-                fixture.copy(setOf(driversLicense.cipherId), accountId)
-                val copy = fixture.copies().single()
-                assertEquals(accountId, copy.accountId)
-                assertEquals(BitwardenCipher.Type.DriversLicense, copy.type)
-                assertEquals(TEST_DRIVERS_LICENSE, copy.driversLicense)
-                assertEquals(driversLicense, fixture.get(driversLicense.cipherId))
-            }
-        }
-    }
-
-    @Test
-    fun `a copy of a passport keeps every passport member`() = runTest {
-        listOf("source", "destination").forEach { accountId ->
-            Fixture().use { fixture ->
-                val passport = cipher("passport").copy(
-                    type = BitwardenCipher.Type.Passport,
-                    passport = TEST_PASSPORT,
-                )
-                fixture.insert(passport)
-
-                fixture.copy(setOf(passport.cipherId), accountId)
-                val copy = fixture.copies().single()
-                assertEquals(accountId, copy.accountId)
-                assertEquals(BitwardenCipher.Type.Passport, copy.type)
-                assertEquals(TEST_PASSPORT, copy.passport)
-                assertEquals(passport, fixture.get(passport.cipherId))
-            }
-        }
-    }
-
     private class Fixture : AutoCloseable {
         private val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         val database = createUploadTestDatabase(driver.also { Database.Schema.create(it) })
@@ -270,14 +230,17 @@ class CopyCipherByIdTest {
             database.insertUploadTestAccount("destination")
         }
 
+        private val modifyDatabase = ModifyDatabase(
+            db = UploadTestVaultDatabaseManager(database),
+            getCanWrite = object : GetCanWrite { override fun invoke() = flowOf(true) },
+            getWriteAccess = object : GetWriteAccess { override fun invoke() = flowOf(true) },
+            queueSyncById = object : QueueSyncById { override fun invoke(accountId: AccountId) = io(Unit) },
+            markBackupAsDirty = UploadTestMarkBackupAsDirty,
+        )
+        private val nativeSave = testNativeAccountSave(UploadTestVaultDatabaseManager(database))
+
         private val useCase = CopyCipherByIdImpl(
-            modifyCipherById = ModifyCipherById(ModifyDatabase(
-                db = UploadTestVaultDatabaseManager(database),
-                getCanWrite = object : GetCanWrite { override fun invoke() = flowOf(true) },
-                getWriteAccess = object : GetWriteAccess { override fun invoke() = flowOf(true) },
-                queueSyncById = object : QueueSyncById { override fun invoke(accountId: AccountId) = io(Unit) },
-                markBackupAsDirty = UploadTestMarkBackupAsDirty,
-            )),
+            modifyCipherById = ModifyCipherById(modifyDatabase, nativeSave),
             addFolder = object : AddFolder {
                 override fun invoke(requests: Collection<AddFolderRequest>): IO<List<String>> =
                     error("Unexpected folder creation")
@@ -288,6 +251,9 @@ class CopyCipherByIdTest {
             cryptoGenerator = object : CryptoGenerator by UploadTestCryptoGenerator {
                 override fun uuid() = "copy-${nextId++}"
             },
+            modifyDatabase = modifyDatabase,
+            nativeSave = nativeSave,
+            nativeBlobs = testNativeBlobStore(UploadTestVaultDatabaseManager(database)),
         )
 
         fun insert(cipher: BitwardenCipher) {

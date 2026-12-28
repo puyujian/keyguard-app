@@ -70,6 +70,8 @@ screen. Open **User IDs** to manage identities. **Change GPG key expiry** is als
 | **Replace…** | Adds the replacement and revokes the selected identity. Needs the private key. |
 | **Revoke…** | Needs the private key. A v4 certificate must keep an active user ID; a v6 certificate can revoke its last one. |
 
+A key from `gpg --export-secret-subkeys` has no primary private key, so these edits aren't available for it.
+
 Select **Name and email** or **Exact User ID** to choose the input format.
 Revoked identities remain under **Identity history**.
 If a signature's timestamp blocks an edit, Keyguard shows when to retry. Check your devices' clocks, then select **Retry** after that time.
@@ -95,10 +97,11 @@ Keyguard recognizes these public-key algorithms by their OpenPGP algorithm IDs.
 | ML-KEM-768+X25519, ML-KEM-1024+X448 | RFC 9980 post-quantum encryption |
 
 Keyguard shows any other algorithm generically. GnuPG's Kyber keys (algorithm
-ID 8) are not supported. Post-quantum keys have no keygrip, so the
-[GPG agent](/docs/gpg-agent/) can't use them. They work in
-[GPG tools](/docs/gpg-tools/) and when you
+ID 8) are not supported. Post-quantum keys work in compatible Android apps,
+in [GPG tools](/docs/gpg-tools/) and when you
 [import a pass store](/docs/migrating/#import-a-pass-store).
+They have no keygrip, so GnuPG on desktop and in Termux can't use them
+through Keyguard's [GPG agent](/docs/gpg-agent/).
 
 ## Import
 

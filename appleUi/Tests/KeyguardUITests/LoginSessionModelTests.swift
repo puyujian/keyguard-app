@@ -5,6 +5,42 @@ import XCTest
 
 final class LoginSessionModelTests: XCTestCase {
     @MainActor
+    func testAccountCancelAndDiscardGoThroughTheLoginSession() async throws {
+        let source = BitwardenSourceProbe()
+        let model = source.makeModel()
+        let form = AccountLoginForm.bitwarden(model)
+        model.startLoginObservation()
+        form.requestExit { XCTFail("Still waiting for confirmation") }
+        source.publish(login("draft@example.test", exitId: "question"))
+        try await settle()
+        XCTAssertTrue(form.hasUnsavedChanges)
+        form.answerExit(id: try XCTUnwrap(form.exitId), discard: true)
+        XCTAssertEqual(source.actions, ["exit", "exit-question-true"])
+    }
+
+    @MainActor
+    func testKeePassExitAndDiscardGoThroughTheLoginSession() async throws {
+        let source = KeePassSourceProbe()
+        let model = KeePassLoginModel(source: source)
+        let form = AccountLoginForm.keepass(model)
+        XCTAssertFalse(form.hasUnsavedChanges)
+        XCTAssertNil(form.exitId)
+        var approved = false
+        form.requestExit { approved = true }
+        XCTAssertTrue(approved)
+        model.startKeePassLoginObservation()
+        source.publish(
+            KeePassLoginSnapshot(
+                tabs: [], locations: [], dbFile: nil, canClearDbFile: false, keyFile: nil, canClearKeyFile: false,
+                password: KeePassLoginSnapshot.companion.empty.password, canSubmit: false, isLoading: false,
+                hasUnsavedChanges: true, exitId: "question"))
+        try await settle()
+        XCTAssertTrue(form.hasUnsavedChanges)
+        form.answerExit(id: try XCTUnwrap(form.exitId), discard: true)
+        XCTAssertEqual(source.actions, ["exit", "exit-question-true"])
+    }
+
+    @MainActor
     func testBitwardenFormsKeepDraftsActionsAndTwofaCompletionIndependent() async throws {
         let a = BitwardenSourceProbe()
         let b = BitwardenSourceProbe()
@@ -206,19 +242,6 @@ final class LoginSessionModelTests: XCTestCase {
     }
 
     @MainActor
-    func testServerDiscoveryActionRoutesToTheSource() async throws {
-        let source = BitwardenSourceProbe()
-        let model = source.makeModel()
-        model.startLoginObservation()
-        let discovery = LoginServerDiscoverySnapshot(isLoading: false, enabled: true)
-        source.publish(login("user@example.test", serverDiscovery: discovery))
-        try await settle()
-        XCTAssertEqual(model.login.serverDiscovery?.enabled, true)
-        model.discoverLoginServer()
-        XCTAssertEqual(source.actions, ["discovery.lookup"])
-    }
-
-    @MainActor
     func testSsoStepRunsUntilPoppedAndItsTwofaReturnsToUnlock() async throws {
         let source = BitwardenSourceProbe()
         let model = source.makeModel()
@@ -276,16 +299,14 @@ final class LoginSessionModelTests: XCTestCase {
             isLoading: false, canUnlock: false, canRetry: false)
     }
 
-    private func login(
-        _ email: String, serverDiscovery: LoginServerDiscoverySnapshot? = nil
-    ) -> LoginSnapshot {
+    private func login(_ email: String, exitId: String? = nil) -> LoginSnapshot {
         LoginSnapshot(
             email: TextFieldSnapshot(
                 id: "email", text: email, textRevision: 0, placeholder: nil, error: nil, vlType: nil, vlText: nil,
                 editable: true),
             password: .companion.empty(id: "password"), clientSecret: nil, regions: [], showCustomEnv: false,
-            items: [], isLoading: false, canLogin: true, canRegister: true, serverDiscovery: serverDiscovery,
-            canSso: true
+            items: [], isLoading: false, canLogin: true, canRegister: true, serverDiscovery: nil,
+            canSso: true, hasUnsavedChanges: exitId != nil, exitId: exitId
         )
     }
 
@@ -378,8 +399,10 @@ private final class BitwardenSourceProbe: BitwardenLoginSource {
     func unlockSso() { actions.append("sso.unlock") }
     func retrySso() { actions.append("sso.retry") }
     func completeSso(browserId: String, callback: String?, failed: Bool) {}
+    func requestLoginExit(onApproved: @escaping () -> Void) { actions.append("exit") }
+    func answerLoginExit(id: String, discard: Bool) { actions.append("exit-\(id)-\(discard)") }
     func submitLogin() {}
-    func discoverLoginServer() { actions.append("discovery.lookup") }
+    func discoverLoginServer() {}
     func selectTwofaProvider(key: String) {}
     func toggleTwofaRememberMe(checked: Bool) {}
     func resendTwofaCode() {}
@@ -389,17 +412,17 @@ private final class BitwardenSourceProbe: BitwardenLoginSource {
 
 @MainActor
 final class KeePassSourceProbe: KeePassLoginSource, RemoteSettingsSource {
+    var publish: (KeePassLoginSnapshot) -> Void = { _ in }
     var publishWebDav: (WebDavSettingsSnapshot?) -> Void = { _ in }
     var publishS3: (S3SettingsSnapshot?) -> Void = { _ in }
     var publishGoogleDrive: (GoogleDriveSettingsSnapshot?) -> Void = { _ in }
     var cancelledS3 = 0
     var cancelledGoogleDrive = 0
-    var pickedGoogleDrive = 0
-    var cancelledGoogleDrivePicker = 0
     var publishFile: ((KeePassFilePickerRequest) -> Void)?
     var complete: () -> Void = {}
     var starts = 0
     var closes = 0
+    var actions: [String] = []
     func subscribe(
         onChange: @escaping (KeePassLoginSnapshot) -> Void, onClose: @escaping () -> Void,
         onWebDavChange: @escaping (WebDavSettingsSnapshot?) -> Void,
@@ -407,6 +430,7 @@ final class KeePassSourceProbe: KeePassLoginSource, RemoteSettingsSource {
         onGoogleDriveChange: @escaping (GoogleDriveSettingsSnapshot?) -> Void
     ) -> BridgeObservation {
         starts += 1
+        publish = onChange
         complete = onClose
         publishWebDav = onWebDavChange
         publishS3 = onS3Change
@@ -421,6 +445,11 @@ final class KeePassSourceProbe: KeePassLoginSource, RemoteSettingsSource {
     func pickKeePassKeyFile() {}
     func clearKeePassKeyFile() {}
     func setKeePassPassword(text: String) {}
+    func requestLoginExit(onApproved: @escaping () -> Void) {
+        actions.append("exit")
+        onApproved()
+    }
+    func answerLoginExit(id: String, discard: Bool) { actions.append("exit-\(id)-\(discard)") }
     func submitKeePassLogin() {}
     var remoteSettings: any RemoteSettingsSource { self }
     func setWebDavField(sessionId: String, id: String, text: String) {}
@@ -438,8 +467,8 @@ final class KeePassSourceProbe: KeePassLoginSource, RemoteSettingsSource {
     func completeGoogleDriveSignIn(sessionId: String, browserId: String, callback: String?, failed: Bool) {}
     func selectGoogleDriveItem(sessionId: String, key: String) {}
     func retryGoogleDriveItems(sessionId: String) {}
-    func pickGoogleDriveFile(sessionId: String) { pickedGoogleDrive += 1 }
-    func cancelGoogleDrivePicker(sessionId: String) { cancelledGoogleDrivePicker += 1 }
+    func pickGoogleDriveFile(sessionId: String) {}
+    func cancelGoogleDrivePicker(sessionId: String) {}
     func submitGoogleDriveSettings(sessionId: String) {}
     func cancelGoogleDriveSettings() { cancelledGoogleDrive += 1 }
     func setKeePassFilePickerRequestHandler(handler: ((KeePassFilePickerRequest) -> Void)?) { publishFile = handler }

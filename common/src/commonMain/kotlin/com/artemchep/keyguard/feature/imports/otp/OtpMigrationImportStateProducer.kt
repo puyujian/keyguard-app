@@ -23,6 +23,7 @@ import com.artemchep.keyguard.feature.confirmation.ConfirmationRouteFactory
 import com.artemchep.keyguard.feature.confirmation.awaitConfirmation
 import com.artemchep.keyguard.feature.confirmation.createConfirmationDialogIntent
 import com.artemchep.keyguard.feature.home.vault.model.VaultItemIcon
+import com.artemchep.keyguard.feature.imports.chooseImportDestination
 import com.artemchep.keyguard.feature.imports.commitErrorRes
 import com.artemchep.keyguard.feature.home.vault.model.short
 import com.artemchep.keyguard.feature.localization.wrap
@@ -92,6 +93,7 @@ fun produceOtpMigrationImportState(
         changeCipherTotpById = changeCipherTotpById,
     )
     otpMigrationImportStateProducer(
+        initialCode = args.initialScan?.take(),
         otpMigrationService = otpMigrationService,
         getCiphers = getCiphers,
         writer = writer,
@@ -133,6 +135,7 @@ private class OtpMigrationSinks {
 }
 
 private fun RememberStateFlowScope.otpMigrationImportStateProducer(
+    initialCode: String?,
     otpMigrationService: OtpMigrationService,
     getCiphers: GetCiphers,
     writer: OtpMigrationWriter,
@@ -152,18 +155,11 @@ private fun RememberStateFlowScope.otpMigrationImportStateProducer(
             sinks = sinks,
         )
     }
+    initialCode?.let(onScanned)
     val onPasteLink: () -> Unit = {
         askOtpMigrationLink(
             confirmationRouteFactory = confirmationRouteFactory,
             onLink = onScanned,
-        )
-    }
-    val onImport: () -> Unit = {
-        importOtpMigration(
-            sinks = sinks,
-            vaultFlow = vaultFlow,
-            writer = writer,
-            confirmationRouteFactory = confirmationRouteFactory,
         )
     }
     return combine(
@@ -194,7 +190,15 @@ private fun RememberStateFlowScope.otpMigrationImportStateProducer(
             onScanned = onScanned,
             onPasteLink = onPasteLink,
             isImporting = importing,
-            onImport = onImport.takeIf { commit.count > 0 && !importing },
+            onImport = if (commit.count > 0 && !importing) {
+                {
+                    chooseImportDestination(writer.commitImportPlan, writer.accountId, commit.create.isNotEmpty()) {
+                        importOtpMigration(sinks, vaultFlow, writer, confirmationRouteFactory, it)
+                    }
+                }
+            } else {
+                null
+            },
         )
     }
 }
@@ -358,6 +362,7 @@ private fun RememberStateFlowScope.importOtpMigration(
     vaultFlow: Flow<OtpMigrationVault>,
     writer: OtpMigrationWriter,
     confirmationRouteFactory: ConfirmationRouteFactory,
+    collectionId: String?,
 ) {
     if (!sinks.importing.compareAndSet(expect = false, update = true)) {
         return
@@ -379,7 +384,7 @@ private fun RememberStateFlowScope.importOtpMigration(
         // The writes outlive the screen: a screen closed
         // mid-import must not leave half of it undone.
         appScope.launch {
-            val result = writer.write(commit)
+            val result = writer.write(commit, collectionId)
             // Imported accounts leave the list; whatever failed
             // stays, so it can be imported again.
             sinks.remove(result.imported)
@@ -442,9 +447,9 @@ private suspend fun RememberStateFlowScope.showOtpMigrationResult(
  * then creates the new items. Each part succeeds or fails on its own.
  */
 private class OtpMigrationWriter(
-    private val accountId: AccountId,
+    val accountId: AccountId,
     private val untitled: String,
-    private val commitImportPlan: CommitImportPlan,
+    val commitImportPlan: CommitImportPlan,
     private val changeCipherTotpById: ChangeCipherTotpById,
 ) {
     data class Result(
@@ -455,6 +460,7 @@ private class OtpMigrationWriter(
 
     suspend fun write(
         commit: OtpMigrationCommit,
+        collectionId: String?,
     ): Result {
         val imported = mutableSetOf<String>()
         var error: StringResource? = null
@@ -467,7 +473,7 @@ private class OtpMigrationWriter(
             }
         }
         if (commit.create.isNotEmpty()) {
-            runCatchingNonFatal { create(commit.create) }
+            runCatchingNonFatal { create(commit.create, collectionId) }
                 .onSuccess { commit.create.mapTo(imported) { it.secret } }
                 .onFailure { e -> error = error ?: e.commitErrorRes() }
         }
@@ -496,7 +502,7 @@ private class OtpMigrationWriter(
             .map { it.value.entry }
     }
 
-    private suspend fun create(entries: List<OtpMigrationEntry>) {
+    private suspend fun create(entries: List<OtpMigrationEntry>, collectionId: String?) {
         val plan = otpMigrationImportPlan(
             entries = entries,
             now = Clock.System.now(),
@@ -506,6 +512,7 @@ private class OtpMigrationWriter(
             accountId = accountId,
             untitledTitle = untitled,
             attachments = null,
+            collectionId = collectionId,
         )
         commitImportPlan(request).bind()
     }

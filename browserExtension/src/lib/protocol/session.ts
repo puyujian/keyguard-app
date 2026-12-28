@@ -1,8 +1,8 @@
 // One protocol session, protocol/README.md §2–§4: the selection frame, the XX
 // handshake as the initiator with the pinned-key check, then requests,
 // responses and events over Noise transport messages.
-import type { NativeCryptoNoise, NoiseHandshake, NoiseTransport } from "../crypto/noise";
-import { bytesEqual, concatBytes, utf8 } from "../util/bytes";
+import type { NativeCryptoNoise, NoiseHandshake, NoiseTransport } from "@keyguard/browser-shared/noise";
+import { bytesEqual, concatBytes, utf8 } from "@keyguard/browser-shared/bytes";
 import {
   fragmentMessage,
   MAX_DEPTH,
@@ -224,7 +224,7 @@ export class ProtocolSession {
     const stop = () => this.cancel(sent.id);
     signal?.addEventListener("abort", stop, { once: true });
     try {
-      return parseResponse(type, await sent.response);
+      return parseResponse(type, await sent.response, fields);
     } finally {
       signal?.removeEventListener("abort", stop);
     }
@@ -334,7 +334,7 @@ export class ProtocolSession {
     );
     if (this.state !== state) return;
     if (!verified) return this.end({ reason: "pinned_key_mismatch" });
-    const proof = noise.signIdentity(identity!.seed, verified.hash);
+    const proof = noise.signExtensionProof(identity!.seed, verified.hash);
     identity!.seed.fill(0);
     this.state = { kind: "transport", transport };
     this.options.send(transport.writeMessage(proof));

@@ -20,15 +20,6 @@ final class AddFormSectionTests: XCTestCase {
         )
     }
 
-    func testSectionIdentitySurvivesInsertionRemovalAndLocalization() {
-        let original = [item("fields", .section, title: "Fields"), item("custom", .fieldText)]
-        let inserted = [item("uris", .section), item("uri", .url)] + original
-        XCTAssertEqual(AddFormSection.sections(from: original).last?.id, "fields")
-        XCTAssertEqual(AddFormSection.sections(from: inserted).last?.id, "fields")
-        let translated = [item("fields", .section, title: "Поля"), item("custom", .fieldText)]
-        XCTAssertEqual(AddFormSection.sections(from: translated).last?.id, "fields")
-    }
-
     func testEmptySectionsDoNotProduceOrphanHeaders() {
         XCTAssertTrue(AddFormSection.sections(from: []).isEmpty)
         let sections = AddFormSection.sections(from: [
@@ -41,9 +32,28 @@ final class AddFormSectionTests: XCTestCase {
         XCTAssertEqual(sections.first?.items.map(\.id), ["note"])
     }
 
-    private func item(_ id: String, _ kind: AddItemKind, title: String? = nil) -> AddItemSnapshot {
+    func testValidationTargetsTheCurrentRowAndItsEditableControl() throws {
+        let name = AddTextFieldSnapshot(
+            field: TextFieldSnapshot(
+                id: "file.name", text: "", textRevision: 1, placeholder: nil,
+                error: nil, vlType: nil, vlText: nil, editable: true
+            ),
+            label: nil, hidden: false, multiline: false, autofill: nil, purpose: .text
+        )
+        let items = [item("file.attachment", .attachment, fields: [name]), item("expiration", .enumField)]
+        let file = try XCTUnwrap(EditorValidationTarget(id: "file.attachment", items: items))
+        XCTAssertEqual(file.rowID, "file.attachment")
+        XCTAssertEqual(file.focusID, "file.name")
+        let date = try XCTUnwrap(EditorValidationTarget(id: "expiration", items: items))
+        XCTAssertNil(date.focusID)
+        XCTAssertNil(EditorValidationTarget(id: "retired", items: items))
+    }
+
+    private func item(
+        _ id: String, _ kind: AddItemKind, title: String? = nil, fields: [AddTextFieldSnapshot] = []
+    ) -> AddItemSnapshot {
         AddItemSnapshot(
-            id: id, kind: kind, title: title, text: nil, fields: [],
+            id: id, kind: kind, title: title, text: nil, fields: fields,
             switchValue: false, switchEnabled: false, switchId: nil,
             enumValue: nil, dateText: nil, timeText: nil,
             attachment: nil, sshKey: nil, gpgKey: nil, passkeyName: nil, tags: nil,

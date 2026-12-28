@@ -14,6 +14,7 @@ import com.artemchep.keyguard.common.model.icon.EntryImage
 import com.artemchep.keyguard.common.service.gpgagent.GpgAgentKeyMetadata
 import com.artemchep.keyguard.common.usecase.GetTotpCode
 import com.artemchep.keyguard.core.store.bitwarden.BitwardenService
+import com.artemchep.keyguard.core.store.bitwarden.ElementId
 import com.artemchep.keyguard.core.store.bitwarden.KeePassIcon
 import com.artemchep.keyguard.core.store.bitwarden.exists
 import com.artemchep.keyguard.feature.auth.common.util.REGEX_EMAIL
@@ -70,6 +71,13 @@ data class DSecret(
     val passport: Passport? = null,
     val gpgKey: GpgKey? = null,
     val environment: EnvironmentPayload? = null,
+    /**
+     * The revision of the row it was read from, which a native account's save checks for a
+     * writer that decided on what a screen read. Read for every account.
+     */
+    val revision: Long = 0L,
+    /** A frozen item retained after losing access to a native collection. */
+    val isKeptCopy: Boolean = false,
 ) : HasAccountId, HasCipherId {
     companion object
 
@@ -153,6 +161,12 @@ data class DSecret(
         val value: String? = null,
         val linkedId: LinkedId? = null,
         val type: Type,
+        /**
+         * The id of the element in a native account, carried from the row to the
+         * create request; empty for every other account. It takes no part in
+         * equality, see [ElementId].
+         */
+        val elementId: ElementId = ElementId.Empty,
     ) {
         companion object;
 
@@ -205,6 +219,12 @@ data class DSecret(
         val uri: String,
         val match: MatchType? = null,
         val signatures: List<Signature> = emptyList(),
+        /**
+         * The id of the element in a native account, carried from the row to the
+         * create request; empty for every other account. It takes no part in
+         * equality, see [ElementId].
+         */
+        val elementId: ElementId = ElementId.Empty,
     ) : LinkInfo {
         companion object;
 
@@ -270,6 +290,12 @@ data class DSecret(
         data class PasswordHistory(
             val password: String,
             val lastUsedDate: Instant?,
+            /**
+             * The id of the element in a native account, carried from the row to the
+             * create request; empty for every other account. It takes no part in
+             * equality, see [ElementId].
+             */
+            val elementId: ElementId = ElementId.Empty,
         ) {
             companion object;
 
@@ -305,6 +331,12 @@ data class DSecret(
              * Exchange only: the WebAuthn PRF extension always uses [prfSecret].
              */
             val prfSecretWithoutUv: String? = null,
+            /**
+             * The id of the element in a native account, carried from the row to the
+             * create request; empty for every other account. It takes no part in
+             * equality, see [ElementId].
+             */
+            val elementId: ElementId = ElementId.Empty,
         )
     }
 

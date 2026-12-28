@@ -131,3 +131,9 @@ fastlane/readme.md
 
 # FIDO2 native build output
 /util/fido2/rust/target/
+
+# Browser workspace
+/node_modules/
+
+# Drafts of the design-screen skill
+/common/src/desktopTest/kotlin/com/artemchep/keyguard/design/draft/

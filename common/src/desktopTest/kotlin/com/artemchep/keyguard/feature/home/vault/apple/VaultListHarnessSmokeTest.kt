@@ -21,9 +21,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 
 class VaultListHarnessSmokeTest {
     private val vaultListDiskKey =
@@ -34,6 +36,23 @@ class VaultListHarnessSmokeTest {
     private val fixtureIds = fixtures.ciphers
         .map { it.id }
         .toSet()
+
+    @Test
+    fun `Apple list releases its handle in the vault store when the screen closes`() {
+        val harness = VaultListTestHarness(fixtures)
+        try {
+            harness.runDual {
+                val store = koinScope.get<AppleVaultListStore>()
+                assertEquals(1, store.size())
+                scope.screenScope.cancel()
+                withTimeout(VaultListHandle.DEFAULT_TIMEOUT) {
+                    while (store.size() != 0) delay(10)
+                }
+            }
+        } finally {
+            harness.koin.close()
+        }
+    }
 
     @Test
     fun `canonical producer emits the fixture items with expected ids and titles`() {
@@ -64,6 +83,21 @@ class VaultListHarnessSmokeTest {
                 favouriteIds,
                 items.cipherItems().take(favouriteIds.size).map { it.id }.toSet(),
             )
+        }
+    }
+
+    @Test
+    fun `the vault list labels a kept copy even when the live login has the same name and username`() {
+        val live = fixtures.ciphers.first { it.login?.username?.isNotBlank() == true }
+        val copy = live.copy(id = "kept-copy", isKeptCopy = true)
+        VaultListTestHarness(fixtures.copy(ciphers = listOf(live, copy))).run {
+            val items = awaitItems { it.cipherItems().size == 2 }.cipherItems().associateBy { it.id }
+            val keptRow = items.getValue(copy.id)
+            val liveRow = items.getValue(live.id)
+            assertEquals(liveRow.title, keptRow.title)
+            assertEquals(live.login?.username, liveRow.text)
+            val label = JvmTestTranslator.translate(Res.string.native_kept_copy_title)
+            assertEquals("$label · ${liveRow.text}", keptRow.text)
         }
     }
 
@@ -320,22 +354,6 @@ class VaultListHarnessSmokeTest {
             )
             // The full list still renders below the placeholder.
             assertEquals(fixtureIds, items.cipherIds().toSet())
-        }
-    }
-
-    @Test
-    fun `translator resolves shared strings or falls back to stable keys`() {
-        kotlinx.coroutines.runBlocking {
-            val resolved = JvmTestTranslator.translate(
-                Res.string.account,
-            )
-            assertTrue(resolved.isNotBlank())
-            // Either the real catalog resolved ("Account") or the
-            // deterministic fallback returned the resource key.
-            println(
-                "[vault-list-harness] translation mode: " +
-                        if (resolved == "account") "fallback-keys" else "compose-resources ('$resolved')",
-            )
         }
     }
 

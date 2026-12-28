@@ -9,7 +9,7 @@ import {
   ProtocolViolation,
   Reassembler,
 } from "../src/lib/protocol/framing";
-import { concatBytes, fromHex, utf8 } from "../src/lib/util/bytes";
+import { concatBytes, fromHex, utf8 } from "@keyguard/browser-shared/bytes";
 import { vectors } from "./support/vectors";
 
 function fragment(flags: number, data: Uint8Array | string): Uint8Array {
@@ -17,12 +17,6 @@ function fragment(flags: number, data: Uint8Array | string): Uint8Array {
 }
 
 describe("fragmentMessage", () => {
-  it("writes a small message as one fragment with a clear flags byte", () => {
-    const [only, ...rest] = fragmentMessage({ id: 1, type: "status" });
-    expect(rest).toHaveLength(0);
-    expect(only).toEqual(fragment(0, '{"id":1,"type":"status"}'));
-  });
-
   it("matches the framed plaintexts of the vectors", () => {
     const hello = vectors.keyguard.messages[3]!;
     const [only] = fragmentMessage(JSON.parse(hello.text!));

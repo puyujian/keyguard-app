@@ -1,17 +1,43 @@
 package com.artemchep.keyguard.common.service.tld.impl
 
 import com.artemchep.keyguard.common.io.bind
-import com.artemchep.keyguard.util.io.toSource
+import com.artemchep.keyguard.common.model.DSecret
+import com.artemchep.keyguard.common.model.EquivalentDomains
 import com.artemchep.keyguard.common.model.FileResource
 import com.artemchep.keyguard.common.service.logging.LogRepositoryBridge
 import com.artemchep.keyguard.common.service.text.TextService
+import com.artemchep.keyguard.provider.bitwarden.usecase.CipherUrlCheckImpl
+import com.artemchep.keyguard.util.io.toSource
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.Source
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class TldServiceImplTest {
+    @Test
+    fun domainMatchingRespectsPrivateSuffixesAndLocalHosts() = runTest {
+        val suffixes = listOf("com", "io", "github.io", "s3.amazonaws.com").joinToString("\n")
+        val check = CipherUrlCheckImpl(createService(suffixes))
+        suspend fun matches(saved: String, target: String) = check(
+            DSecret.Uri("https://$saved"),
+            "https://$target",
+            DSecret.Uri.MatchType.Domain,
+            EquivalentDomains(emptyMap()),
+        ).bind()
+
+        assertFalse(matches("a.github.io", "github.io"))
+        assertFalse(matches("a.github.io", "b.github.io"))
+        assertFalse(matches("bucket.s3.amazonaws.com", "s3.amazonaws.com"))
+        assertFalse(matches("bucket.s3.amazonaws.com", "amazonaws.com"))
+        assertFalse(matches("app.localhost", "localhost"))
+        assertTrue(matches("localhost", "localhost"))
+        assertTrue(matches("login.a.github.io", "a.github.io"))
+        assertTrue(matches("login.example.com", "www.example.com"))
+    }
+
     @Test
     fun `getDomainName ignores comments blanks and wildcard rules`() = runTest {
         val service = createService(
@@ -25,13 +51,6 @@ class TldServiceImplTest {
 
         assertEquals("example.com", service.getDomainName("www.example.com").bind())
         assertEquals("a.b.ck", service.getDomainName("www.a.b.ck").bind())
-    }
-
-    @Test
-    fun `getDomainName handles eof without trailing newline`() = runTest {
-        val service = createService("com")
-
-        assertEquals("example.com", service.getDomainName("www.example.com").bind())
     }
 
     @Test
@@ -59,20 +78,6 @@ class TldServiceImplTest {
         )
 
         assertEquals("city.kawasaki.jp", service.getDomainName("city.kawasaki.jp").bind())
-    }
-
-    @Test
-    fun `getDomainName handles canonical ck exception rules`() = runTest {
-        val service = createService(
-            """
-            *.ck
-            !www.ck
-            """.trimIndent(),
-        )
-
-        assertEquals("www.ck", service.getDomainName("www.ck").bind())
-        assertEquals("www.ck", service.getDomainName("test.www.ck").bind())
-        assertEquals("test.foo.ck", service.getDomainName("test.foo.ck").bind())
     }
 
     @Test

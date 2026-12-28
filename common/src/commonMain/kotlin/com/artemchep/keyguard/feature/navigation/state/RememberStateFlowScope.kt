@@ -1,11 +1,13 @@
 package com.artemchep.keyguard.feature.navigation.state
 
+import com.artemchep.keyguard.feature.navigation.ExitGuard
 import com.artemchep.keyguard.common.model.ToastMessage
 import com.artemchep.keyguard.common.usecase.CopyText
 import com.artemchep.keyguard.feature.loading.LoadingTask
 import com.artemchep.keyguard.feature.localization.TextHolder
 import com.artemchep.keyguard.feature.localization.textResource
 import com.artemchep.keyguard.feature.navigation.NavigationIntent
+import com.artemchep.keyguard.feature.navigation.Route
 import com.artemchep.keyguard.feature.navigation.keyboard.KeyPress
 import com.artemchep.keyguard.platform.LeContext
 import org.jetbrains.compose.resources.StringResource
@@ -53,9 +55,10 @@ class TranslatorScopeContext(
     ): String = textResource(res, context, quantity, *args)
 }
 
-suspend fun TranslatorScope.translate(text: TextHolder) = when (text) {
+suspend fun TranslatorScope.translate(text: TextHolder): String = when (text) {
     is TextHolder.Res -> translate(text.data)
     is TextHolder.Value -> text.data
+    is TextHolder.Formatted -> translate(text.format, translate(text.argument))
 }
 
 interface RememberStateFlowScope : RememberStateFlowScopeSub, CoroutineScope, TranslatorScope {
@@ -112,10 +115,7 @@ interface RememberStateFlowScope : RememberStateFlowScopeSub, CoroutineScope, Tr
      * call the callback with `true` if you can go back, `false` if that
      * should be ignored.
      */
-    fun interceptExit(
-        isEnabledFlow: Flow<Boolean>,
-        callback: ((Boolean) -> Unit) -> Unit,
-    )
+    fun interceptExit(callback: ExitGuard)
 
     /**
      * Register a back press interceptor. Once registered, the view model subscribes to
@@ -160,5 +160,19 @@ fun RememberStateFlowScope.onClick(block: suspend () -> Unit): () -> Unit = {
 
 fun RememberStateFlowScope.navigatePopSelf() {
     val intent = NavigationIntent.PopById(screenId, exclusive = false)
+    navigate(intent)
+}
+
+/** Opens the [route] in place of the detail that the router with the [routerId] shows. */
+fun RememberStateFlowScope.navigateToDetail(
+    routerId: String,
+    route: Route,
+) {
+    val intent = NavigationIntent.Composite(
+        listOf(
+            NavigationIntent.PopById(routerId),
+            NavigationIntent.NavigateToRoute(route),
+        ),
+    )
     navigate(intent)
 }

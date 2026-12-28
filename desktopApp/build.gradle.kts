@@ -354,8 +354,18 @@ if (safariExtensionEnabled) {
         )
             .withPropertyName("sources")
             .withPathSensitivity(PathSensitivity.RELATIVE)
-        // The Wasm crypto that package.json links, and the version.
         inputs.files(
+            layout.settingsDirectory.dir("browserShared").asFileTree.matching {
+                include("src/**", "scripts/**", "licenses/**", "package.json", "tsconfig.json", "buf.gen.yaml")
+            },
+        )
+            .withPropertyName("sharedSources")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+        // The workspace, the linked Wasm package and the extension version.
+        inputs.files(
+            layout.settingsDirectory.file("package.json"),
+            layout.settingsDirectory.file("pnpm-workspace.yaml"),
+            layout.settingsDirectory.file("pnpm-lock.yaml"),
             layout.settingsDirectory.dir("util/crypto/build/wasm/npm-noise"),
             layout.settingsDirectory.file("gradle/libs.versions.toml"),
         )
@@ -614,6 +624,31 @@ if (hostPlatform.isWindows) {
     val appVersion = libs.versions.appVersionName.get()
     val msixArchitecture = hostPlatform.msixArchitecture
 
+    // Only the ZIP opts in. Leave the image used by MSI and MSIX untouched.
+    fun registerPortableZip(buildType: String, binariesDirName: String) {
+        val image = layout.buildDirectory.dir("compose/binaries/$binariesDirName/app/Keyguard")
+        tasks.register<Zip>("package${buildType}PortableZip") {
+            dependsOn("create${buildType}Distributable")
+            destinationDirectory.set(layout.buildDirectory.dir("compose/binaries/$binariesDirName/portable"))
+            archiveFileName.set("Keyguard-$appVersion-windows-$msixArchitecture-portable.zip")
+            filteringCharset = "UTF-8"
+            from(image) {
+                filesMatching("app/Keyguard.cfg") {
+                    filter { line ->
+                        if (line.trim() == "[JavaOptions]") {
+                            line + System.lineSeparator() + "java-options=-Dkeyguard.distribution=portable"
+                        } else {
+                            line
+                        }
+                    }
+                }
+                into("Keyguard")
+            }
+        }
+    }
+    registerPortableZip("", "main")
+    registerPortableZip("Release", "main-release")
+
     fun msixProperty(name: String): String? = (findProperty(name) as String?)
         ?.takeIf { it.isNotBlank() }
 
@@ -685,6 +720,9 @@ if (hostPlatform.isWindows) {
         ),
     )
 
+    // The Store needs a HeadlessAppBypass waiver for the hidden CLI application (#1692).
+    val cliApplication = providers.fileContents(layout.projectDirectory.file("msix/KeyguardCli.xml.in")).asText
+
     fun registerMsixTasks(
         buildType: String,
         binariesDirName: String,
@@ -715,7 +753,9 @@ if (hostPlatform.isWindows) {
                     "VERSION" to msixVersion,
                     "PASSKEY_CLSID" to passkeyClsid,
                 ).mapValues { (_, value) -> XmlUtil.escapeXml(value) }
-                inputs.property("manifestTokens", manifestTokens)
+                // Insert the trusted XML fragment after escaping the manifest's property values.
+                val tokens = manifestTokens + ("CLI_APPLICATION" to if (isStore) "" else cliApplication.get().trimEnd())
+                inputs.property("manifestTokens", tokens)
                 dependsOn("create${buildType}Distributable")
                 onlyIf { isConfigured }
                 filteringCharset = "UTF-8"
@@ -737,7 +777,7 @@ if (hostPlatform.isWindows) {
                     into("Assets")
                 }
                 from(project.file("msix/AppxManifest.xml")) {
-                    filter { line -> replaceMsixTokens(line, manifestTokens) }
+                    filter { line -> replaceMsixTokens(line, tokens) }
                 }
                 from(project.file("msix/keyguard-passkeys.json")) {
                     filter { line -> replaceMsixTokens(line, mapOf("PASSKEY_CLSID" to passkeyClsid)) }

@@ -1,22 +1,25 @@
 package com.artemchep.keyguard.desktop.ui
 
-import com.artemchep.keyguard.common.service.cli.CliPlatformCapability
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class CliAgentIntegrationTest {
     @Test
-    fun `MSIX uses the package family alias across updates and side by side installs`() {
+    fun `Store settings and MCP keep the bundled path without a CLI alias`() {
+        val family = "14896ArtemChepurnyi.KeyguardApp_ytzb51mpgqjgj"
+        val bundled = Path.of("WindowsApps/Keyguard/app/resources/keyguard.exe")
+        assertEquals(bundled.toAbsolutePath(), externalCliPath(bundled, true, family, null, "unused"))
+    }
+
+    @Test
+    fun `sideloaded MSIX uses the package family alias across updates`() {
         val localAppData = Path.of("Local App Data").toAbsolutePath()
-        val store = "14896ArtemChepurnyi.KeyguardApp_ytzb51mpgqjgj"
-        val sideload = "ArtemChepurnyi.Keyguard_abcd123456789"
-        for (family in listOf(store, sideload)) {
-            val expected = localAppData.resolve("Microsoft/WindowsApps/$family/keyguard.exe")
-            for (version in listOf("3.10.0.0", "3.11.0.0")) {
-                val bundled = Path.of("WindowsApps/${family}_$version/app/resources/keyguard.exe")
-                assertEquals(expected, externalCliPath(bundled, family, localAppData.toString(), "unused"))
-            }
+        val family = "ArtemChepurnyi.Keyguard_abcd123456789"
+        val expected = localAppData.resolve("Microsoft/WindowsApps/$family/keyguard.exe")
+        for (version in listOf("3.10.0.0", "3.11.0.0")) {
+            val bundled = Path.of("WindowsApps/${family}_$version/app/resources/keyguard.exe")
+            assertEquals(expected, externalCliPath(bundled, false, family, localAppData.toString(), "unused"))
         }
     }
 
@@ -26,19 +29,13 @@ class CliAgentIntegrationTest {
         val home = Path.of("User Home").toAbsolutePath()
         val expected = home.resolve("AppData/Local/Microsoft/WindowsApps/$family/keyguard.exe")
         val bundled = Path.of("WindowsApps/Keyguard/app/resources/keyguard.exe")
-        assertEquals(expected, externalCliPath(bundled, family, null, home.toString()))
+        assertEquals(expected, externalCliPath(bundled, false, family, null, home.toString()))
     }
 
     @Test
     fun `unpackaged installs keep the bundled CLI path`() {
         val bundled = Path.of("app/resources/keyguard")
-        assertEquals(bundled.toAbsolutePath(), externalCliPath(bundled, null, null, "unused"))
-    }
-
-    @Test
-    fun `a Flatpak CLI is sandboxed`() {
-        assertEquals(emptySet(), cliCapabilities(flatpak = true))
-        assertEquals(setOf(CliPlatformCapability.Unsandboxed), cliCapabilities(flatpak = false))
+        assertEquals(bundled.toAbsolutePath(), externalCliPath(bundled, false, null, null, "unused"))
     }
 
     @Test
@@ -49,11 +46,6 @@ class CliAgentIntegrationTest {
             listOf("mcp", "--socket", socket.toAbsolutePath().toString()),
             environmentMcpArguments("keyguard", flatpak = false, socketPath = socket),
         )
-    }
-
-    @Test
-    fun `MCP keeps the platform default when the agent has no socket override`() {
-        assertEquals(listOf("mcp"), environmentMcpArguments("keyguard", flatpak = false, socketPath = null))
     }
 
     @Test

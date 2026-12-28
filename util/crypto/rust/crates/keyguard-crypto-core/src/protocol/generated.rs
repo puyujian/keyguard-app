@@ -8,7 +8,7 @@ pub struct NativeRequest {
     pub protocol_version: u32,
     #[prost(
         oneof = "native_request::Operation",
-        tags = "10, 11, 12, 13, 15, 16, 17, 18, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101"
+        tags = "10, 11, 12, 13, 15, 16, 17, 18, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 54, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104"
     )]
     pub operation: ::core::option::Option<native_request::Operation>,
 }
@@ -180,6 +180,7 @@ pub mod native_request {
         PasswordWrap(super::PasswordWrapRequest),
         #[prost(message, tag = "96")]
         PasswordUnwrap(super::PasswordUnwrapRequest),
+        /// ML-DSA-87, also used by browser identity proofs.
         #[prost(message, tag = "97")]
         MlDsaPublicKeyFromSeed(super::MlDsaPublicKeyFromSeedRequest),
         #[prost(message, tag = "98")]
@@ -192,6 +193,13 @@ pub mod native_request {
         BrowserIdentitySign(super::MlDsaSignRequest),
         #[prost(message, tag = "101")]
         BrowserIdentityVerify(super::MlDsaVerifyRequest),
+        /// Native accounts use ML-DSA-65 with the same request and result types.
+        #[prost(message, tag = "102")]
+        MlDsa65PublicKeyFromSeed(super::MlDsaPublicKeyFromSeedRequest),
+        #[prost(message, tag = "103")]
+        MlDsa65Sign(super::MlDsaSignRequest),
+        #[prost(message, tag = "104")]
+        MlDsa65Verify(super::MlDsaVerifyRequest),
     }
 }
 /// FIDO CTAP 2.2 section 11.5: QR Noise responder handshake.
@@ -258,7 +266,7 @@ pub struct NativeStreamOpenRequest {
     pub protocol_version: u32,
     #[prost(
         oneof = "native_stream_open_request::Operation",
-        tags = "11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23"
+        tags = "11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24"
     )]
     pub operation: ::core::option::Option<native_stream_open_request::Operation>,
 }
@@ -296,6 +304,10 @@ pub mod native_stream_open_request {
         OpenPgpClearVerify(super::OpenPgpClearVerifyStreamOpenRequest),
         #[prost(message, tag = "23")]
         NoiseHandshake(super::NoiseHandshakeStreamOpenRequest),
+        /// Same inputs as field 16, but finish returns OpenPgpDetachedSignFinal
+        /// instead of raw signature bytes.
+        #[prost(message, tag = "24")]
+        OpenPgpDetachedSignWithMetadata(super::OpenPgpDetachedSignStreamOpenRequest),
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -963,7 +975,7 @@ pub struct MlKemKeyFromSeedRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub seed: ::prost::alloc::vec::Vec<u8>,
 }
-/// FIPS 204 ML-DSA-87 KeyGen_internal(xi) of a 32-byte seed xi: the public key
+/// FIPS 204 ML-DSA KeyGen_internal(xi) of a 32-byte seed xi: the public key
 /// only. bytes_value holds an MlDsaPublicKeyFromSeedResult. A seed of another
 /// size is an invalid argument.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -971,14 +983,14 @@ pub struct MlDsaPublicKeyFromSeedRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub seed: ::prost::alloc::vec::Vec<u8>,
 }
-/// Domain payload returned inside NativeResponse.bytes_value: the 2592-byte
-/// ML-DSA-87 public key.
+/// Domain payload returned inside NativeResponse.bytes_value: the public key
+/// (2592 bytes for ML-DSA-87, 1952 for ML-DSA-65).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct MlDsaPublicKeyFromSeedResult {
     #[prost(bytes = "vec", tag = "1")]
     pub public_key: ::prost::alloc::vec::Vec<u8>,
 }
-/// FIPS 204 ML-DSA-87 Sign of message, hedged, with an empty context, by the key
+/// FIPS 204 ML-DSA Sign of message, hedged, with an empty context, by the key
 /// pair of the 32-byte seed xi (KeyGen_internal). bytes_value holds an
 /// MlDsaSignResult. A seed of another size is an invalid argument.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -988,15 +1000,15 @@ pub struct MlDsaSignRequest {
     #[prost(bytes = "vec", tag = "2")]
     pub message: ::prost::alloc::vec::Vec<u8>,
 }
-/// Domain payload returned inside NativeResponse.bytes_value: the 4627-byte
-/// signature.
+/// Domain payload returned inside NativeResponse.bytes_value: the signature
+/// (4627 bytes for ML-DSA-87, 3309 for ML-DSA-65).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct MlDsaSignResult {
     #[prost(bytes = "vec", tag = "1")]
     pub signature: ::prost::alloc::vec::Vec<u8>,
 }
-/// FIPS 204 ML-DSA-87 Verify of signature over message, with an empty context,
-/// under a 2592-byte public_key. A key or a signature of another size, or a
+/// FIPS 204 ML-DSA Verify of signature over message, with an empty context,
+/// under public_key. A key or a signature of another size, or a
 /// key that does not decode, is an invalid signature, not an error, as in
 /// Ed25519VerifyRequest. bytes_value holds an MlDsaVerifyResult.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1613,6 +1625,8 @@ pub struct OpenPgpKeyComponentIndexV2 {
     pub stored_secret_material: bool,
     #[prost(enumeration = "OpenPgpAgentOperation", repeated, tag = "7")]
     pub agent_operations: ::prost::alloc::vec::Vec<i32>,
+    #[prost(bool, tag = "8")]
+    pub supports_message_decryption: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct OpenPgpLegacyDesignatedRevokerV2 {
@@ -1791,6 +1805,14 @@ pub struct OpenPgpDetachedSignStreamOpenRequest {
     pub candidate_revocation_keys: ::prost::alloc::vec::Vec<
         ::prost::alloc::vec::Vec<u8>,
     >,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct OpenPgpDetachedSignFinal {
+    #[prost(bytes = "vec", tag = "1")]
+    pub signature: ::prost::alloc::vec::Vec<u8>,
+    /// OpenPGP hash algorithm ID (RFC 9580 section 9.5).
+    #[prost(uint32, tag = "2")]
+    pub hash_algorithm_id: u32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct OpenPgpClearSignStreamOpenRequest {

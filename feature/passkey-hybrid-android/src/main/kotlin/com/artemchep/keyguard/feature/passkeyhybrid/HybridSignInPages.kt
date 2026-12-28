@@ -1,13 +1,8 @@
 package com.artemchep.keyguard.feature.passkeyhybrid
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bluetooth
@@ -17,19 +12,15 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.key
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import com.artemchep.keyguard.common.model.getShapeState
 import com.artemchep.keyguard.feature.home.settings.component.launchAppDetailsSettings
-import com.artemchep.keyguard.feature.home.vault.component.FlatItemLayoutExpressive
+import com.artemchep.keyguard.feature.home.vault.component.FlatItemSimpleExpressive
+import com.artemchep.keyguard.feature.home.vault.component.ItemGroup
 import com.artemchep.keyguard.feature.home.vault.component.Section
 import com.artemchep.keyguard.feature.navigation.LocalNavigationController
 import com.artemchep.keyguard.feature.navigation.NavigationIntent
@@ -74,19 +65,15 @@ import com.artemchep.keyguard.res.passkey_hybrid_success_sign_in
 import com.artemchep.keyguard.res.passkey_hybrid_success_text
 import com.artemchep.keyguard.res.passkey_hybrid_waiting
 import com.artemchep.keyguard.res.passkey_hybrid_waiting_text
-import com.artemchep.keyguard.ui.Avatar
-import com.artemchep.keyguard.ui.FlatItemTextContent
+import com.artemchep.keyguard.ui.NumberedStep
 import com.artemchep.keyguard.ui.FlatSimpleNote
 import com.artemchep.keyguard.ui.KeyguardLoadingIndicator
-import com.artemchep.keyguard.ui.MediumEmphasisAlpha
 import com.artemchep.keyguard.ui.SimpleNote
 import com.artemchep.keyguard.ui.icons.ChevronIcon
 import com.artemchep.keyguard.ui.icons.KeyguardPasskey
 import com.artemchep.keyguard.ui.icons.ShapedIcon
 import com.artemchep.keyguard.ui.icons.ShapedIconSize
 import com.artemchep.keyguard.ui.icons.icon
-import com.artemchep.keyguard.ui.theme.Dimens
-import com.artemchep.keyguard.ui.theme.combineAlpha
 import com.artemchep.keyguard.ui.theme.okContainer
 import com.artemchep.keyguard.ui.theme.onOkContainer
 import org.jetbrains.compose.resources.StringResource
@@ -104,9 +91,10 @@ private val HybridSteps =
 internal fun HybridPage(
     state: HybridSessionState,
     relay: State<HybridRelaySelection?>,
+    scanned: Boolean = false,
 ) {
     when (state.phase) {
-        HybridPhase.SCAN -> HybridIntroPage()
+        HybridPhase.SCAN -> HybridIntroPage(scanned)
         HybridPhase.PERMISSION -> HybridPermissionPage()
         HybridPhase.CONNECTING,
         HybridPhase.WAITING,
@@ -126,7 +114,7 @@ internal fun HybridPage(
 }
 
 @Composable
-private fun HybridIntroPage() {
+private fun HybridIntroPage(scanned: Boolean) {
     HybridStatusCard(
         icon = {
             ShapedIcon(
@@ -143,8 +131,8 @@ private fun HybridIntroPage() {
         modifier = Modifier
             .fillMaxWidth(),
     ) {
-        HybridSteps.forEachIndexed { index, (title, text) ->
-            HybridStep(
+        (if (scanned) HybridSteps.takeLast(1) else HybridSteps).forEachIndexed { index, (title, text) ->
+            NumberedStep(
                 number = index + 1,
                 title = stringResource(title),
                 text = stringResource(text),
@@ -155,50 +143,6 @@ private fun HybridIntroPage() {
         type = SimpleNote.Type.INFO,
         text = stringResource(Res.string.passkey_hybrid_requirements),
     )
-}
-
-/** A numbered step, laid out as the steps of the import screen were. */
-@Composable
-private fun HybridStep(
-    number: Int,
-    title: String,
-    text: String,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                horizontal = Dimens.textHorizontalPadding,
-                vertical = 10.dp,
-            ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Avatar {
-            Text(
-                text = number.toString(),
-            )
-        }
-        Column(
-            modifier = Modifier
-                .weight(1f),
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(
-                modifier = Modifier
-                    .height(2.dp),
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = LocalContentColor.current
-                    .combineAlpha(MediumEmphasisAlpha),
-            )
-        }
-    }
 }
 
 @Composable
@@ -253,13 +197,14 @@ private fun HybridPickPage(state: HybridSessionState) {
         Section(
             text = stringResource(Res.string.passkey_hybrid_choose),
         )
-        state.candidates.forEachIndexed { index, candidate ->
-            key(candidate.accountId, candidate.cipherId, candidate.credentialId) {
-                HybridCandidateItem(
-                    candidate = candidate,
-                    shapeState = getShapeState(state.candidates, index) { _, _ -> true },
-                    onClick = state.onPick?.let { onPick -> { onPick(candidate) } },
-                )
+        ItemGroup {
+            state.candidates.forEach { candidate ->
+                item(Triple(candidate.accountId, candidate.cipherId, candidate.credentialId)) {
+                    HybridCandidateItem(
+                        candidate = candidate,
+                        onClick = state.onPick?.let { onPick -> { onPick(candidate) } },
+                    )
+                }
             }
         }
     }
@@ -268,28 +213,22 @@ private fun HybridPickPage(state: HybridSessionState) {
 @Composable
 private fun HybridCandidateItem(
     candidate: HybridCandidate,
-    shapeState: Int,
     onClick: (() -> Unit)?,
 ) {
     // A passkey may have no user name; the item's name then leads.
     val username = candidate.username.takeIf { it.isNotBlank() }
-    FlatItemLayoutExpressive(
-        shapeState = shapeState,
+    FlatItemSimpleExpressive(
         leading = icon<RowScope>(Icons.Outlined.Key),
-        content = {
-            FlatItemTextContent(
-                title = {
-                    Text(username ?: candidate.title)
-                },
-                text = if (username != null) {
-                    // composable
-                    {
-                        Text(candidate.title)
-                    }
-                } else {
-                    null
-                },
-            )
+        title = {
+            Text(username ?: candidate.title)
+        },
+        text = if (username != null) {
+            // composable
+            {
+                Text(candidate.title)
+            }
+        } else {
+            null
         },
         trailing = {
             ChevronIcon()

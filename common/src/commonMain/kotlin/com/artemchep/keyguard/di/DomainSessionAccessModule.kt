@@ -6,6 +6,7 @@ import com.artemchep.keyguard.common.service.session.AppWorkerSessionAccess
 import com.artemchep.keyguard.common.service.session.AppWorkerSessionDependencies
 import com.artemchep.keyguard.common.service.session.BitwardenAttachmentSessionAccess
 import com.artemchep.keyguard.common.service.session.AttachmentSessionAccess
+import com.artemchep.keyguard.common.service.session.NativeAttachmentSessionAccess
 import com.artemchep.keyguard.common.service.session.BackupConfigSessionAccess
 import com.artemchep.keyguard.common.service.session.BackupRunnerSessionAccess
 import com.artemchep.keyguard.common.service.session.CliAgentSessionAccess
@@ -55,9 +56,11 @@ class DomainSessionAccessModule {
                         gpgPublicKeySyncer = get(),
                         gpgKeyserverRefreshWorker = get(),
                         historyRetentionWorker = get(),
+                        editorDraftStore = get(),
                         licenseSyncer = get(),
                         appLinkWorker = get(),
                         offlineAttachmentReconciler = get(),
+                        nativeLinkWorker = get(),
                     )
                 }
             }
@@ -85,6 +88,9 @@ class DomainSessionAccessModule {
         }
         single<OfflineAttachmentSessionAccess> {
             OfflineAttachmentSessionAccess { key -> key.session.resolve { get() } }
+        }
+        single<NativeAttachmentSessionAccess> {
+            NativeAttachmentSessionAccess { key -> key.session.resolve { get() } }
         }
         single<BackupConfigSessionAccess> {
             BackupConfigSessionAccess { key -> key.session.resolve { get() } }
@@ -131,6 +137,7 @@ class DomainSessionAccessModule {
                         logRepository = get(),
                         syncSupervisor = get(),
                         resetState = get(),
+                        crypto = get(),
                         list = listOf(
                             get<WatchtowerInactivePasskey>(),
                             get<WatchtowerInactiveTfa>(),

@@ -44,7 +44,9 @@ class BackupRunner(
     private val dateFormatter: DateFormatter,
     private val downloadSourceLoader: DownloadAttachmentSourceLoader,
     private val downloadAttachmentMetadata: DownloadAttachmentMetadata,
+    private val requireEnrollment: Boolean,
     private val diagnostics: BackupDiagnostics = BackupDiagnostics.NoOp,
+    private val clock: Clock = Clock.System,
 ) {
     private val mutex = Mutex()
 
@@ -56,12 +58,16 @@ class BackupRunner(
         config: BackupConfig,
         progress: BackupRunProgressContext? = null,
     ): Unit = mutex.withLock {
-        require(config.canRun()) { "Backup is not configured." }
+        require(config.canRun(requireEnrollment)) { "Backup is not configured." }
         val password = requireNotNull(config.password) { "Backup requires a password." }
         val store = backupObjectStoreFactory.open(config.store)
         try {
             progress?.report(BackupStep.UpgradingEncryption)
-            backupRepository.upgradeEncryption(store, password)
+            backupRepository.upgradeEncryption(
+                store = store,
+                password = password,
+                expectedRepoId = config.expectedRepoId,
+            )
         } finally {
             store.close()
         }
@@ -77,7 +83,7 @@ class BackupRunner(
         )
         try {
             progress?.report(BackupStep.Preparing)
-            if (!config.canRun()) {
+            if (!config.canRun(requireEnrollment)) {
                 val result = BackupRunResult(
                     snapshotId = null,
                     skipped = true,
@@ -90,7 +96,7 @@ class BackupRunner(
             val password = config.password
                 ?.takeIf { it.value.isNotEmpty() }
 
-            val now = Clock.System.now()
+            val now = clock.now()
             val store = backupObjectStoreFactory.open(config.store)
 
             val newlyWrittenBlobPaths = LinkedHashSet<String>()
@@ -104,6 +110,8 @@ class BackupRunner(
                     password = password,
                     nowProvider = { now },
                     repoIdProvider = { cryptoGenerator.uuid() },
+                    access = config.expectedRepoId?.let(BackupRepositoryAccess::Existing)
+                        ?: BackupRepositoryAccess.OpenOrCreate,
                 )
                 metadata = repository
                 diagnostics.backupRepositoryReady(
@@ -193,6 +201,12 @@ class BackupRunner(
                     updatedAt = now,
                     snapshots = attachmentResult.index.snapshots + (snapshotId to snapshotIndex),
                 )
+                val indexWrite = backupRepository.prepareIndexWrite(
+                    store = store,
+                    metadata = repository,
+                    password = password,
+                    index = updatedIndex,
+                )
                 progress?.report(BackupStep.WritingSnapshot)
                 backupRepository.writeSnapshot(
                     store = store,
@@ -208,12 +222,7 @@ class BackupRunner(
                 )
                 progress?.report(BackupStep.WritingIndex)
                 indexWriteStarted = true
-                backupRepository.writeIndex(
-                    store = store,
-                    metadata = repository,
-                    password = password,
-                    index = updatedIndex,
-                )
+                indexWrite.publish()
                 indexWriteCompleted = true
                 diagnostics.backupIndexWritten(
                     generation = updatedIndex.generation,
@@ -227,6 +236,7 @@ class BackupRunner(
                     password = password,
                     retention = config.retention,
                     index = updatedIndex,
+                    writtenSnapshotId = snapshotId,
                     now = now,
                 )
 
@@ -643,12 +653,18 @@ class BackupRunner(
                 is DownloadAttachmentRequestData.UrlSource -> "url"
                 is DownloadAttachmentRequestData.KeePassSource -> "keepass"
                 is DownloadAttachmentRequestData.OfflineCopySource -> "offline"
+                // Opened from the device's blob, as a download is: the backup holds the
+                // file as it holds the other accounts' files, sealed under its own key.
+                is DownloadAttachmentRequestData.NativeSource -> "native"
             }
             diagnostics.backupAttachmentDownloadStarted(
                 localCipherId = cipher.id,
                 remoteCipherId = attachment.remoteCipherId,
                 attachmentId = attachment.id,
-                attachmentName = attachment.fileName,
+                // A native account's file name never reaches a log.
+                attachmentName = attachment.fileName
+                    .takeUnless { meta.source is DownloadAttachmentRequestData.NativeSource }
+                    .orEmpty(),
                 sourceType = sourceType,
                 remoteSize = attachment.size,
             )
@@ -702,6 +718,7 @@ class BackupRunner(
         password: Password?,
         retention: BackupRetention,
         index: BackupIndex,
+        writtenSnapshotId: String,
         now: Instant,
     ) {
         val maxSnapshots = retention.maxSnapshots
@@ -732,6 +749,7 @@ class BackupRunner(
         )
         val retainedSnapshotIds = selectRetainedSnapshotIds(
             snapshotsByNewest = snapshotsByNewest,
+            writtenSnapshotId = writtenSnapshotId,
             maxSnapshots = maxSnapshots,
             now = now,
         )
@@ -740,6 +758,7 @@ class BackupRunner(
             .filter { it !in retainedSnapshotIds }
         val retainedSnapshots = index.snapshots
             .filterKeys { it in retainedSnapshotIds }
+        check(writtenSnapshotId in retainedSnapshots) { "Backup retention excluded the snapshot just written." }
         val retainedBlobIds = retainedSnapshots
             .values
             .flatMap { it.blobIds }
@@ -802,6 +821,7 @@ class BackupRunner(
 
     private fun selectRetainedSnapshotIds(
         snapshotsByNewest: List<Map.Entry<String, BackupIndexSnapshot>>,
+        writtenSnapshotId: String,
         maxSnapshots: Int,
         now: Instant,
     ): Set<String> {
@@ -809,13 +829,11 @@ class BackupRunner(
             return emptySet()
         }
 
-        val newestSnapshot = snapshotsByNewest.first()
         val retentionWindowStart = now - BackupRetentionMaxAge
         val eligibleSnapshots = snapshotsByNewest
-            .filter { (snapshotId, snapshot) ->
-                snapshotId == newestSnapshot.key || snapshot.createdAt >= retentionWindowStart
-            }
-        val retainedSnapshotIds = LinkedHashSet<String>()
+            .filter { it.value.createdAt >= retentionWindowStart }
+        // A clock change or timestamp tie can put an earlier backup first.
+        val retainedSnapshotIds = linkedSetOf(writtenSnapshotId)
 
         fun retain(snapshotId: String) {
             if (retainedSnapshotIds.size < maxSnapshots) {
@@ -823,7 +841,6 @@ class BackupRunner(
             }
         }
 
-        retain(newestSnapshot.key)
         BackupRetentionSparseBuckets
             .mapNotNull { bucket ->
                 eligibleSnapshots.firstOrNull { (_, snapshot) ->

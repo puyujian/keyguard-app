@@ -5,19 +5,34 @@ import kotlin.time.Instant
 import kotlinx.io.Sink
 import kotlinx.io.Source
 
+sealed interface BackupRepositoryAccess {
+    data object OpenOrCreate : BackupRepositoryAccess
+    data object CreateNew : BackupRepositoryAccess
+    data class Existing(val repoId: String) : BackupRepositoryAccess
+}
+
+/**
+ * Repository metadata, indexes and snapshot manifests are limited to 64 MiB each
+ * after decompression. Larger entries fail the operation before decoding or publication.
+ */
 @Suppress("TooManyFunctions") // One per object operation, for the runner and the import.
 interface BackupRepository {
     /**
      * Upgrades repository metadata and future index writes; preserves existing archives.
      * Callers must exclude other writers.
      */
-    suspend fun upgradeEncryption(store: BackupObjectStore, password: Password)
+    suspend fun upgradeEncryption(
+        store: BackupObjectStore,
+        password: Password,
+        expectedRepoId: String? = null,
+    )
 
     suspend fun getOrCreateMetadata(
         store: BackupObjectStore,
         password: Password?,
         nowProvider: () -> Instant,
         repoIdProvider: () -> String,
+        access: BackupRepositoryAccess = BackupRepositoryAccess.OpenOrCreate,
     ): BackupRepositoryMetadata
 
     /**
@@ -43,6 +58,10 @@ interface BackupRepository {
      * Both ZIP and age indexes are supported; age wins for the same index
      * identity, even if that age copy cannot be read.
      *
+     * An oversized index stops the read, even if a sibling or an older
+     * generation is readable. This includes ZIP entries that exceed the
+     * limit before their integrity can be checked.
+     *
      * With a [password], throws instead of falling back when a ZIP index is
      * unencrypted, or when indexes exist but none of them can be read.
      */
@@ -52,13 +71,24 @@ interface BackupRepository {
         password: Password?,
     ): List<BackupIndex>
 
-    /** Writes [index] in the format [metadata] selects; see [readIndexes]. */
+    /**
+     * Prepares [index] without writing to [store]. This rejects an oversized
+     * catalog before the runner publishes the snapshot it would reference.
+     */
+    fun prepareIndexWrite(
+        store: BackupObjectStore,
+        metadata: BackupRepositoryMetadata,
+        password: Password?,
+        index: BackupIndex,
+    ): BackupIndexWrite
+
+    /** Writes [index] in the format [metadata] selects. */
     suspend fun writeIndex(
         store: BackupObjectStore,
         metadata: BackupRepositoryMetadata,
         password: Password?,
         index: BackupIndex,
-    )
+    ) = prepareIndexWrite(store, metadata, password, index).publish()
 
     suspend fun hasBlob(
         store: BackupObjectStore,
@@ -116,13 +146,18 @@ interface BackupRepository {
 
     /**
      * Streams the attachment of the blob at [blobPath] to [read]. Returns
-     * `null` when the blob is missing. Retried and read to its end like
-     * [readSnapshot].
+     * `null` when the blob is missing. As with [readSnapshot], [read] must
+     * leave the source open so the rest of the entry can be verified.
+     *
+     * A transient store error may restart the read. Set [allowReadReplay]
+     * to `false` for a callback with side effects. Then only failures before
+     * [read] starts can be retried, even if closing the archive fails.
      */
     suspend fun <T> readBlob(
         store: BackupObjectStore,
         objectPassword: Password?,
         blobPath: String,
+        allowReadReplay: Boolean = true,
         read: suspend (Source) -> T,
     ): T?
 
@@ -135,6 +170,10 @@ interface BackupRepository {
         store: BackupObjectStore,
         blobPath: String,
     )
+}
+
+fun interface BackupIndexWrite {
+    suspend fun publish()
 }
 
 sealed interface BackupBlobValidationResult {

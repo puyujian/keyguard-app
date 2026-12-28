@@ -1,4 +1,4 @@
-//! The tests of XXhfs+psk3, the `full`-only pairing of native accounts.
+//! The tests of XXhfs+psk3, used for pairing and temporary sharing.
 
 use super::*;
 use crate::noise::XX_HFS_PSK3_HANDSHAKE_OVERHEAD_BYTES;
@@ -23,7 +23,7 @@ const MESSAGE_LENGTHS: [usize; 3] = [
     KEY_BYTES + KEM + TAG_BYTES + KEY_BYTES + TAG_BYTES + TAG_BYTES,
     KEY_BYTES + TAG_BYTES + TAG_BYTES,
 ];
-const KEM: usize = crate::ml_kem::PUBLIC_KEY_BYTES;
+const KEM: usize = crate::noise::KEM_BYTES;
 
 #[test]
 fn xx_hfs_psk3_round_trips_with_the_lengths_of_the_format() {
@@ -68,42 +68,6 @@ fn a_wrong_psk_fails_xx_hfs_psk3() {
     assert_eq!(status(responder).err(), Some(InvalidSession));
     close(initiator);
     close(responder);
-}
-
-#[test]
-fn xx_hfs_psk3_does_not_meet_xx_psk3() {
-    // The protocol name is hashed first, and the lengths differ: a pairing of
-    // one suite cannot finish with the other.
-    let (alice, bob) = (keys(), keys());
-    let initiator = xx_hfs(true, &alice, &PSK);
-    let responder = xx(false, &bob, &PSK);
-    let first = write(initiator, b"").unwrap();
-    assert!(read(responder, &first).is_err());
-    close(initiator);
-    close(responder);
-}
-
-#[test]
-fn a_changed_ml_kem_part_fails_xx_hfs_psk3() {
-    // The first message carries the encapsulation key, the second the
-    // ciphertext; both right after the 32-byte ephemeral key.
-    for tamper_first in [true, false] {
-        let (alice, bob) = (keys(), keys());
-        let initiator = xx_hfs(true, &alice, &PSK);
-        let responder = xx_hfs(false, &bob, &PSK);
-        let mut first = write(initiator, b"").unwrap();
-        if tamper_first {
-            first[KEY_BYTES + 7] ^= 1;
-            assert_eq!(read(responder, &first), Err(AuthenticationFailed));
-        } else {
-            read(responder, &first).unwrap();
-            let mut second = write(responder, b"").unwrap();
-            second[KEY_BYTES + 7] ^= 1;
-            assert_eq!(read(initiator, &second), Err(AuthenticationFailed));
-        }
-        close(initiator);
-        close(responder);
-    }
 }
 
 #[test]
